@@ -6398,8 +6398,10 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             {"type": "function", "function": {"name": "tool_search", "description": "Search for tools",
              "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}}},
             {"type": "function", "function": {"name": "buy", "description": "Buy an item", "defer_loading": true,
-             "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "qty": {"type": "integer"}}}}}
+             "parameters": {"type": "object", "properties": {"id": {"type": "string"}, "qty": {"type": "integer"}}}}},
+            {"type": "function", "function": {"name": "sell", "defer_loading": true, "parameters": {"type": "object"}}}
         ])"));
+        std::vector<common_chat_msg> discovered_messages;
         {
             auto tmpls = read_templates("models/templates/LFM3.jinja");
             common_chat_templates_inputs inputs;
@@ -6411,11 +6413,66 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             ])"));
             inputs.tools                 = deferred_tools;
             inputs.add_generation_prompt = true;
-            const auto prompt = common_chat_templates_apply(tmpls.get(), inputs).prompt.str();
+            discovered_messages = inputs.messages;
+            const auto loaded = common_chat_templates_apply(tmpls.get(), inputs);
+            const auto prompt = loaded.prompt.str();
             assert_contains(prompt, "<tool_response>\n<additional_tools>\n{\"name\": \"buy\"");
             assert_equals(true, prompt.find("\"name\": \"buy\"") > prompt.find("</tools>"));
             assert_not_contains(prompt, "defer_loading");
             assert_not_contains(prompt, "tool_reference");
+            assert_contains(loaded.grammar, "\"buy\"");
+            assert_not_contains(loaded.grammar, "\"sell\"");
+
+            const auto rejects_request = [&]() {
+                try {
+                    common_chat_templates_apply(tmpls.get(), inputs);
+                    return false;
+                } catch (const std::invalid_argument &) {
+                    return true;
+                }
+            };
+            common_chat_msg text;
+            text.role = "tool";
+            text.tool_call_id = "c0";
+            text.content = "Found a tool";
+            inputs.messages.insert(inputs.messages.end() - 1, text);
+            assert_contains(common_chat_templates_apply(tmpls.get(), inputs).grammar, "\"buy\"");
+            inputs.messages[2].role = "user";
+            assert_equals(true, rejects_request());
+            inputs.messages = discovered_messages;
+
+            inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_REQUIRED;
+            inputs.tool_choice.allowed = { "buy" };
+            const auto selected = common_chat_templates_apply(tmpls.get(), inputs);
+            assert_contains(selected.grammar, "\"buy\"");
+            assert_not_contains(selected.grammar, "\"tool_search\"");
+            inputs.messages.resize(1);
+            assert_equals(true, rejects_request());
+            inputs.messages = discovered_messages;
+            inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_AUTO;
+
+            inputs.messages.back().tool_call_id = "wrong";
+            assert_equals(true, rejects_request());
+            inputs.messages.back().tool_call_id = "c0";
+            inputs.messages.back().content_parts[0].name = "unknown";
+            assert_equals(true, rejects_request());
+
+            inputs.messages.back().content_parts.clear();
+            inputs.messages.back().content = "Found buy and sell";
+            const auto text_result = common_chat_templates_apply(tmpls.get(), inputs);
+            assert_not_contains(text_result.grammar, "\"buy\"");
+
+            inputs.messages.resize(1);
+            inputs.messages[0].content = "Buy the blue one using buy";
+            const auto initial = common_chat_templates_apply(tmpls.get(), inputs);
+            assert_contains(initial.grammar, "\"tool_search\"");
+            assert_not_contains(initial.grammar, "\"buy\"");
+            assert_not_contains(initial.grammar, "\"sell\"");
+
+            inputs.tools.erase(inputs.tools.begin());
+            assert_equals(true, common_chat_templates_apply(tmpls.get(), inputs).grammar.empty());
+            inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_REQUIRED;
+            assert_equals(true, rejects_request());
         }
 
         tst.test(
@@ -6428,6 +6485,7 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .enable_thinking(false)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
             .tools(deferred_tools)
+            .messages(discovered_messages)
             .expect_tool_calls({ { "buy", R"({"id": "blue", "qty": 2})", {} } })
             .run();
     }

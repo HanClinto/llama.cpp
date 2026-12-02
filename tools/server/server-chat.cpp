@@ -450,6 +450,7 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
             json tool_results = json::array();
             std::string reasoning_content;
             bool has_tool_calls = false;
+            bool has_tool_references = false;
 
             for (const auto & block : content) {
                 std::string type = json_value(block, "type", std::string());
@@ -539,6 +540,7 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
                             } else if (c_type == "tool_reference") {
                                 // tool search result naming a deferred tool
                                 keep_parts = true;
+                                has_tool_references = true;
                                 content_parts.push_back({
                                     {"type", "tool_reference"},
                                     {"name", json_value(c, "tool_name", std::string())}
@@ -571,6 +573,14 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
                 }
             }
 
+            if (role == "user" && has_tool_references) {
+                // Keep discovery results next to their calls when the same user turn has text.
+                for (const auto & tool_msg : tool_results) {
+                    oai_messages.push_back(tool_msg);
+                }
+                tool_results.clear();
+            }
+
             if (!converted_content.empty() || has_tool_calls || !reasoning_content.empty()) {
                 json new_msg = {{"role", role}};
                 if (!converted_content.empty()) {
@@ -596,6 +606,7 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
     oai_body["messages"] = oai_messages;
 
     // Convert tools
+    bool has_deferred_tools = false;
     if (body.contains("tools")) {
         const json & tools = body.at("tools");
         if (tools.is_array()) {
@@ -611,6 +622,7 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
                 });
                 if (tool.contains("defer_loading")) {
                     oai_tools.back()["defer_loading"] = tool.at("defer_loading");
+                    has_deferred_tools = has_deferred_tools || tool.at("defer_loading") == true;
                 }
             }
             oai_body["tools"] = oai_tools;
@@ -624,6 +636,8 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
             std::string type = json_value(tc, "type", std::string());
             if (type == "auto") {
                 oai_body["tool_choice"] = "auto";
+            } else if (type == "tool" && has_deferred_tools) {
+                oai_body["tool_choice"] = {{"type", "function"}, {"function", {{"name", tc.at("name")}}}};
             } else if (type == "any" || type == "tool") {
                 oai_body["tool_choice"] = "required";
             }
