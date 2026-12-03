@@ -1492,7 +1492,8 @@ json oaicompat_chat_params_parse(
     json & body, /* openai api json semantics */
     const server_chat_params & opt,
     std::vector<raw_buffer> & out_files,
-    common_chat_session & out_session)
+    common_chat_session & out_session,
+    bool allow_custom_tools)
 {
     json llama_params;
 
@@ -1592,11 +1593,37 @@ json oaicompat_chat_params_parse(
     common_chat_templates_inputs inputs;
     inputs.messages               = common_chat_msgs_parse_oaicompat(messages);
     inputs.tools                  = common_chat_tools_parse_oaicompat(tools);
+    bool has_custom_tools = false;
+    for (const auto & tool : inputs.tools) {
+        if (tool.custom_grammar) {
+            has_custom_tools = true;
+            if (!allow_custom_tools) {
+                throw std::invalid_argument("Custom tool grammars are only supported by /v1/responses");
+            }
+            const auto & definition = tool.custom_grammar->definition;
+            if (stream || opt.force_pure_content || (use_tools && !json_schema.is_null())) {
+                throw std::invalid_argument("Custom tool GBNF cannot be combined with streaming, pure content, or a response schema");
+            }
+            if (json_value(body, "parallel_tool_calls", false)) {
+                throw std::invalid_argument("Custom tool GBNF does not support parallel tool calls");
+            }
+            if (std::count_if(inputs.tools.begin(), inputs.tools.end(), [&](const auto & other) { return other.name == tool.name; }) != 1) {
+                throw std::invalid_argument("Duplicate custom tool name '" + tool.name + "'");
+            }
+            if (definition.find('\0') != std::string::npos) {
+                throw std::invalid_argument("Invalid GBNF grammar for custom tool '" + tool.name + "'");
+            }
+            llama_sampler_ptr grammar(llama_sampler_init_grammar(vocab, definition.c_str(), "root"));
+            if (!grammar) {
+                throw std::invalid_argument("Invalid GBNF grammar for custom tool '" + tool.name + "'");
+            }
+        }
+    }
     inputs.tool_choice            = common_chat_tool_choice_parse_oaicompat(tool_choice, inputs.tools);
     inputs.json_schema            = json_schema.is_null() ? "" : json_schema.dump();
     inputs.grammar                = grammar;
     inputs.use_jinja              = opt.use_jinja;
-    inputs.parallel_tool_calls    = json_value(body, "parallel_tool_calls", caps.at("supports_parallel_tool_calls").get<bool>());
+    inputs.parallel_tool_calls    = !has_custom_tools && json_value(body, "parallel_tool_calls", caps.at("supports_parallel_tool_calls").get<bool>());
     inputs.add_generation_prompt  = json_value(body, "add_generation_prompt", true);
     inputs.continue_final_message = body.contains("continue_final_message") ?
         common_chat_continuation_parse(body.at("continue_final_message")) :

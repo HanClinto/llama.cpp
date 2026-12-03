@@ -5370,6 +5370,11 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             task.params.res_type          = res_type;
             task.params.oaicompat_cmpl_id = completion_id;
             task.params.oaicompat_model   = meta->model_name;
+            if (res_type == TASK_RESPONSE_TYPE_OAI_RESP && data.contains("responses_custom_tools")) {
+                for (const auto & name : data.at("responses_custom_tools")) {
+                    task.params.responses_custom_tools.insert(name.get<std::string>());
+                }
+            }
 
             // prepare child tasks
             if (task.params.n_cmpl > 1) {
@@ -6085,7 +6090,15 @@ void server_routes::init_routes() {
             body,
             meta->chat_params,
             files,
-            session);
+            session,
+            /* allow_custom_tools = */ true);
+        body_parsed["responses_custom_tools"] = json::array();
+        for (const auto & tool : body.value("tools", json::array())) {
+            const auto & function = tool.at("function");
+            if (function.contains("custom_grammar")) {
+                body_parsed["responses_custom_tools"].push_back(function.at("name"));
+            }
+        }
         return handle_completions_impl(
             req,
             SERVER_TASK_TYPE_COMPLETION,
@@ -7263,7 +7276,8 @@ std::unique_ptr<server_res_generator> server_routes::handle_count_tokens(const s
             body,
             meta->chat_params,
             files,
-            session);
+            session,
+            res_type == TASK_RESPONSE_TYPE_OAI_RESP);
     json prompt = body_parsed.at("prompt");
     // SRV_DBG("prompt = %s\n", prompt.dump().c_str());
 

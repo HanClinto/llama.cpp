@@ -1709,6 +1709,8 @@ curl http://127.0.0.1:8080/v1/audio/speech \
 
 See [OpenAI Responses API documentation](https://platform.openai.com/docs/api-reference/responses).
 
+For Qwen-style tagged tool templates, non-streaming requests can define a custom tool with `"type": "custom"` and `"format": {"type": "grammar", "syntax": "gbnf", "definition": "root ::= ..."}`. `gbnf` is a llama.cpp extension and does not require LLGuidance. The grammar constrains the raw string in `custom_tool_call.input`. The caller executes the tool and can return a `custom_tool_call_output` with the same `call_id`. Parallel calls are not supported with custom tools. Payloads must not contain the template's closing parameter tag.
+
 `extra_params`: llama.cpp parameters that the Responses API has no field for, such as `seed`, `min_p` or `repeat_penalty`, as an object (e.g. `{"seed": 42, "min_p": 0.05}`). Its keys are merged into the converted request and behave as on `/v1/chat/completions`.
 
 *Examples:*

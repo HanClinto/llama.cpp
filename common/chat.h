@@ -223,6 +223,12 @@ struct common_chat_msg_delimiters {
     common_chat_msg_spans split(const llama_tokens & tokens, const std::map<size_t, size_t> & skips = {}) const;
 };
 
+struct common_chat_tool_grammar {
+    enum class syntax { gbnf };
+    syntax format;
+    std::string definition;
+};
+
 struct common_chat_tool {
     std::string name;
     std::string description;
@@ -230,6 +236,7 @@ struct common_chat_tool {
 
     // withheld from the system prompt, a tool_reference reveals it later in the conversation
     bool defer_loading = false;
+    std::optional<common_chat_tool_grammar> custom_grammar = std::nullopt;
 };
 
 enum common_chat_tool_choice_mode {

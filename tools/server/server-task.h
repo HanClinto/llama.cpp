@@ -110,6 +110,7 @@ struct task_params {
     task_response_type res_type = TASK_RESPONSE_TYPE_NONE;
     std::string        oaicompat_model;
     std::string        oaicompat_cmpl_id;
+    std::unordered_set<std::string> responses_custom_tools;
 
     // realtime control (SERVER_TASK_TYPE_CONTROL)
     server_control_action control_action = SERVER_CONTROL_ACTION_NONE;

@@ -558,6 +558,27 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
     }
 
     for (const common_chat_tool_call & tool_call : oaicompat_msg.tool_calls) {
+        if (generation_params.responses_custom_tools.count(tool_call.name) != 0) {
+            json arguments;
+            if (stop == STOP_TYPE_EOS && !tool_call.arguments.empty()) {
+                try {
+                    arguments = json::parse(tool_call.arguments);
+                } catch (const std::exception &) {
+                    // A malformed or truncated call is not executable.
+                }
+            }
+            const bool complete = arguments.is_object() &&
+                                  arguments.contains("input") && arguments.at("input").is_string();
+            output.push_back(json {
+                {"id",      "ctc_" + tool_call.id},
+                {"type",    "custom_tool_call"},
+                {"status",  complete ? "completed" : "incomplete"},
+                {"input",   complete ? arguments.at("input") : json("")},
+                {"call_id", "call_" + tool_call.id},
+                {"name",    tool_call.name},
+            });
+            continue;
+        }
         output.push_back(json {
             {"id",        "fc_" + tool_call.id},
             {"type",      "function_call"},

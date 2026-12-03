@@ -12,7 +12,7 @@
 json server_chat_convert_responses_to_chatcmpl(const json & body);
 
 // Convert OpenAI Responses API tools to OpenAI Chat Completions API tools, non-function tools are skipped
-json server_chat_convert_responses_tools(const json & tools);
+json server_chat_convert_responses_tools(const json & tools, bool allow_custom_tools = false);
 
 // Convert Anthropic Messages API format to OpenAI Chat Completions API format
 json server_chat_convert_anthropic_to_oai(const json & body);

@@ -684,6 +684,13 @@ json common_chat_tools_to_json_oaicompat(const std::vector<common_chat_tool> & t
         if (tool.defer_loading) {
             function["defer_loading"] = true;
         }
+        if (tool.custom_grammar) {
+            switch (tool.custom_grammar->format) {
+                case common_chat_tool_grammar::syntax::gbnf:
+                    function["custom_grammar"] = {{"syntax", "gbnf"}, {"definition", tool.custom_grammar->definition}};
+                    break;
+            }
+        }
         result.push_back({
             { "type",     "function" },
             { "function", function },
@@ -731,14 +738,27 @@ std::vector<common_chat_tool> common_chat_tools_parse_oaicompat(const json & too
                     throw std::invalid_argument("Expected 'defer_loading' to be a boolean, got " + defer.dump());
                 }
 
+                std::optional<common_chat_tool_grammar> custom_grammar;
+                if (function.contains("custom_grammar")) {
+                    const auto & grammar = function.at("custom_grammar");
+                    if (!grammar.is_object() || !grammar.contains("syntax") || grammar.at("syntax") != "gbnf" ||
+                        !grammar.contains("definition") || !grammar.at("definition").is_string() || grammar.at("definition") == "") {
+                        throw std::invalid_argument("Custom tools require a non-empty GBNF grammar definition");
+                    }
+                    custom_grammar = common_chat_tool_grammar{
+                        common_chat_tool_grammar::syntax::gbnf, grammar.at("definition").get<std::string>()};
+                }
                 result.push_back({
                     /* .name = */ function.at("name"),
                     /* .description = */ function.value("description", ""),
                     /* .parameters = */ function.value("parameters", json::object()).dump(),
                     /* .defer_loading = */ defer.get<bool>(),
+                    /* .custom_grammar = */ custom_grammar,
                 });
             }
         }
+    } catch (const std::invalid_argument &) {
+        throw;
     } catch (const std::exception & e) {
         throw std::runtime_error("Failed to parse tools: " + std::string(e.what()) + "; tools = " + tools.dump(2));
     }
@@ -1593,6 +1613,11 @@ common_chat_template & common_chat_template::operator=(common_chat_template &&) 
 std::optional<common_chat_params> common_chat_try_specialized_template(
         const common_chat_template &          tmpl,
         const autoparser::generation_params & params) {
+    if (params.tools.is_array() && std::any_of(params.tools.begin(), params.tools.end(), [](const auto & tool) {
+            return tool.contains("function") && tool.at("function").contains("custom_grammar");
+        }) && tmpl.params_init != common_chat_params_init_qwen3_coder) {
+        throw std::invalid_argument("Custom tool GBNF requires a Qwen-style tagged tool template");
+    }
     if (!tmpl.params_init) {
         return std::nullopt;
     }

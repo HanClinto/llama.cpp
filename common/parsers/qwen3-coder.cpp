@@ -1,13 +1,61 @@
 #include "parsers.h"
 
+static std::string namespace_gbnf(const std::string & grammar, const std::string & prefix) {
+    // Rename rules and references, but leave literals, token matchers and repetition counts unchanged.
+    auto name_char = [](char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-';
+    };
+    std::string result;
+    char end = '\0';
+    for (size_t i = 0; i < grammar.size(); ++i) {
+        const char ch = grammar[i];
+        if (end) {
+            result += ch;
+            if (ch == '\\' && end != '\n' && i + 1 < grammar.size()) {
+                result += grammar[++i];
+            } else if (ch == end || (end == '\n' && ch == '\r')) {
+                end = '\0';
+            }
+        } else if (name_char(ch)) {
+            result += prefix;
+            result += ch;
+            while (i + 1 < grammar.size() && name_char(grammar[i + 1])) {
+                result += grammar[++i];
+            }
+        } else {
+            result += ch;
+            switch (ch) {
+                case '"': end = '"'; break;
+                case '[': end = ']'; break;
+                case '<': end = '>'; break;
+                case '{': end = '}'; break;
+                case '#': end = '\n'; break;
+            }
+        }
+    }
+    return result;
+}
+
 common_chat_params common_chat_params_init_qwen3_coder(const common_chat_template &          tmpl,
                                                               const autoparser::generation_params & inputs) {
     common_chat_params data;
 
     const std::string GEN_PREFIX = "<|im_start|>assistant\n";
 
-    data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs);
-    data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, inputs);
+    std::optional<autoparser::generation_params> prompt_inputs;
+    if (inputs.tools.is_array() && std::any_of(inputs.tools.begin(), inputs.tools.end(), [](const auto & tool) {
+            return tool.contains("function") && tool.at("function").contains("custom_grammar");
+        })) {
+        prompt_inputs = inputs;
+        for (auto & tool : prompt_inputs->tools) {
+            if (tool.contains("function")) {
+                tool.at("function").erase("custom_grammar");
+            }
+        }
+    }
+    const auto & render_inputs = prompt_inputs ? *prompt_inputs : inputs;
+    data.prompt            = common_chat_template_direct_apply_impl(tmpl, render_inputs);
+    data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, render_inputs);
     data.format            = COMMON_CHAT_FORMAT_PEG_NATIVE;
 
     auto supports_reasoning = tmpl.source().find("<think>") != std::string::npos;
@@ -59,6 +107,7 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
         data.prompt.append(data.generation_prompt);
     }
 
+    std::string custom_rules;
     data.parser = build_chat_peg_parser(inputs.specials, [&](common_chat_peg_builder & p) {
         auto generation_prompt = p.literal(GEN_PREFIX);
 
@@ -100,6 +149,14 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
             foreach_function(inputs.tools, [&](size_t tool_index, const json & tool) {
                 const auto & function = tool.at("function");
                 std::string  name     = function.at("name");
+                if (prompt_inputs && !inputs.tool_choice.allows(name)) {
+                    return;
+                }
+                const auto custom_grammar = function.value("custom_grammar", json());
+                const auto custom_prefix = "custom-tool-" + std::to_string(tool_index) + "-";
+                if (!custom_grammar.is_null()) {
+                    custom_rules += '\n' + namespace_gbnf(custom_grammar.at("definition").get<std::string>(), custom_prefix) + '\n';
+                }
 
                 std::vector<common_peg_parser> required_args;
                 std::vector<common_peg_parser> optional_args;
@@ -115,7 +172,11 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
                     if (!types.has(common_chat_schema::TYPE_STRING)) {
                         arg_value = p.tool_arg_json_value(p.schema(p.json(), rule_name + "-schema", doc, *param.schema)) + arg_close;
                     } else if (types.is_only(common_chat_schema::TYPE_STRING)) {
-                        arg_value = arg_string;
+                        if (custom_grammar.is_null()) {
+                            arg_value = arg_string;
+                        } else {
+                            arg_value = p.gbnf(arg_string, custom_prefix + "root " + gbnf_format_literal("\n</parameter>\n"));
+                        }
                     } else {
                         // The string alternative accepts any text, so the grammar only keeps the raw string
                         // rule. The parser still tries the JSON alternatives first to type the value.
@@ -172,7 +233,9 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
             // stop the content before them
             auto content_end = (p.literal("\n\n") + starts) | (p.literal("\n") + starts) | starts;
 
-            return generation_prompt + (reasoning << p.content(p.until(content_end)) << p.repeat(tool_calls, min_calls, 1));
+            auto response = generation_prompt + (reasoning << p.content(p.until(content_end)) << p.repeat(tool_calls, min_calls, 1));
+            // Do not accept a parsed prefix if the raw payload included what looked like the closing tags.
+            return prompt_inputs ? response + p.end() : response;
         }
 
         // Content only parser
@@ -184,7 +247,7 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
         data.grammar_lazy = false;
         data.grammar = build_grammar([&](const common_grammar_builder & builder) {
             data.parser.build_grammar(builder, !has_response_format && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO);
-        });
+        }) + custom_rules;
     }
 
     return data;
