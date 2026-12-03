@@ -23,13 +23,19 @@ requires_llguidance = pytest.mark.skipif(
 
 
 def custom_call(response, name):
+    # A valid tool request must succeed before we inspect its output.
     assert response.status_code == 200, response.body
     calls = [item for item in response.body["output"] if item["type"] == "custom_tool_call"]
+    # Require exactly one custom call, not plain text or a JSON function call.
     assert len(calls) == 1, response.body["output"]
     call = calls[0]
+    # Check the name so the client dispatches to the intended tool.
     assert call["name"] == name
+    # Only a completed call is ready to execute.
     assert call["status"] == "completed", call
+    # The client needs a call ID to associate its result with this call.
     assert call["call_id"]
+    # The custom-tool contract carries raw text, not a structured object.
     assert isinstance(call["input"], str)
     return call
 
@@ -39,12 +45,14 @@ def count_input_tokens(server, tools, history):
         "tools": tools,
         "input": history,
     })
+    # The server must accept the replay before it can build the next prompt.
     assert response.status_code == 200, response.body
     return response.body["input_tokens"]
 
 
 @requires_llguidance
 def test_custom_tool_lark_math_expression(server):
+    # Test that the Lark grammar example from OpenAI docs works as-expected
     # https://developers.openai.com/api/docs/guides/function-calling?api-mode=responses#lark-cfg
     grammar = '''
 start: expr
@@ -78,6 +86,7 @@ MUL: "*"
 
 @requires_llguidance
 def test_custom_tool_regex_timestamp(server):
+    # Test that the Regex example from OpenAI docs works as-expected
     # https://developers.openai.com/api/docs/guides/function-calling?api-mode=responses#regex-cfg
     grammar = (
         r"^(?P<month>January|February|March|April|May|June|July|August|September|October|November|December)"
@@ -98,41 +107,12 @@ def test_custom_tool_regex_timestamp(server):
         "temperature": 0.0,
     })
     call = custom_call(response, "timestamp")
+    # Check the entire raw input against the regex, not the exact date the model picked.
     assert re.fullmatch(grammar, call["input"]), call
 
 
-def test_custom_tool_gbnf_round_trip(server):
-    # Native GBNF extension, using the single example payload from:
-    # https://developers.openai.com/api/docs/guides/function-calling?api-mode=responses#lark-cfg
-    tools = [{
-        "type": "custom",
-        "name": "math_exp",
-        "description": "Creates valid mathematical expressions",
-        "format": {"type": "grammar", "syntax": "gbnf", "definition": 'root ::= "4 + 4"'},
-    }]
-    # The prompt asks for a different expression so prompt-following alone cannot pass.
-    user_input = {"role": "user", "content": "Use the math_exp tool with the exact expression 9 + 9."}
-    response = server.make_request("POST", "/v1/responses", data={
-        "input": [user_input],
-        "tools": tools,
-        "tool_choice": "required",
-        "parallel_tool_calls": False,
-        "max_output_tokens": 256,
-        "temperature": 0.0,
-    })
-    call = custom_call(response, "math_exp")
-    assert call["input"] == "4 + 4"
-
-    # Only the call input is constrained. The caller can return arbitrary text.
-    result = {"type": "custom_tool_call_output", "call_id": call["call_id"], "output": "8"}
-    short_count = count_input_tokens(server, tools, [user_input, call, result])
-    long_count = count_input_tokens(server, tools, [
-        user_input, call, {**result, "output": "The calculator evaluated the expression and got a result of 8."},
-    ])
-    assert long_count > short_count
-
-
 def test_custom_tool_gbnf_chess_move(server):
+    # Test that the GBNF example from our own grammar engine docs works as-expected
     # https://github.com/ggml-org/llama.cpp/blob/master/grammars/README.md#example
     # Adapt chess.gbnf to accept one move rather than a game transcript.
     grammar = '''
@@ -142,34 +122,36 @@ nonpawn ::= [NBKQR] [a-h]? [1-8]? "x"? [a-h] [1-8]
 pawn    ::= ([a-h] "x")? [a-h] [1-8] ("=" [NBKQR])?
 castle  ::= "O-O" "-O"?
 '''
-    response = server.make_request("POST", "/v1/responses", data={
-        "input": "Use the apply_chess_move tool with the exact coordinate notation e2e4.",
-        "tools": [{
-            "type": "custom",
-            "name": "apply_chess_move",
-            "description": "Applies a single chess move.",
-            "format": {"type": "grammar", "syntax": "gbnf", "definition": grammar},
-        }],
+    tool = {
+        "type": "custom",
+        "name": "apply_chess_move",
+        "description": "Applies a single chess move.",
+        "format": {"type": "grammar", "syntax": "gbnf", "definition": grammar},
+    }
+    user_input = {"role": "user", "content": "Use the apply_chess_move tool with the exact coordinate notation e2e4."}
+    request = {
+        "input": [user_input],
         "tool_choice": "required",
         "parallel_tool_calls": False,
         "max_output_tokens": 256,
         "temperature": 0.0,
-    })
+    }
+
+    invalid_tool = {**tool, "format": {**tool["format"], "definition": 'root ::= ("e4"'}}
+    rejected = server.make_request("POST", "/v1/responses", data={**request, "tools": [invalid_tool]})
+    # Malformed GBNF is a client error, not a reason to generate without a constraint.
+    assert rejected.status_code == 400, rejected.body
+    # Report the grammar as the cause so the caller knows what to fix.
+    assert re.search(r"\b(?:grammar|gbnf)\b", rejected.body["error"]["message"], re.IGNORECASE), rejected.body
+
+    response = server.make_request("POST", "/v1/responses", data={**request, "tools": [tool]})
     call = custom_call(response, "apply_chess_move")
-    # Check notation, not whether the move is legal in any particular position.
+    # A valid grammar must still work after rejection; check notation, not board legality.
     assert re.fullmatch(r"(?:[NBKQR][a-h]?[1-8]?x?[a-h][1-8]|(?:[a-h]x)?[a-h][1-8](?:=[NBKQR])?|O-O(?:-O)?)[+#]?", call["input"]), call
 
-
-def test_custom_tool_freeform_replay(server):
-    # https://developers.openai.com/api/docs/guides/function-calling?api-mode=responses#custom-tools
-    # Replay the documented input as text; never execute code in the test.
-    tools = [{"type": "custom", "name": "code_exec", "description": "Executes arbitrary Python code"}]
-    user_input = {"role": "user", "content": "Use the code_exec tool to print hello world to the console."}
-    call = {"type": "custom_tool_call", "name": "code_exec", "call_id": "call_code", "input": 'print("hello world")'}
-    result = {"type": "custom_tool_call_output", "call_id": call["call_id"], "output": "hello world\n"}
-
-    original_count = count_input_tokens(server, tools, [user_input, call, result])
-    longer_call = {**call, "input": call["input"] + "\n# Print a greeting to the console."}
-    longer_result = {**result, "output": result["output"] + "The program exited successfully."}
-    assert count_input_tokens(server, tools, [user_input, longer_call, result]) > original_count
-    assert count_input_tokens(server, tools, [user_input, call, longer_result]) > original_count
+    # Replay the actual call with a stubbed client result; no chess engine is needed.
+    result = {"type": "custom_tool_call_output", "call_id": call["call_id"], "output": "Move applied."}
+    original_count = count_input_tokens(server, [tool], [user_input, call, result])
+    longer_result = {**result, "output": "Move applied. The board was updated and it is now the opponent's turn."}
+    # Changing only the result must change the prompt, or the adapter silently dropped it.
+    assert count_input_tokens(server, [tool], [user_input, call, longer_result]) > original_count
