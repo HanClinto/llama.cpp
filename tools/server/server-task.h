@@ -50,6 +50,7 @@ enum stop_type {
     STOP_TYPE_EOS,
     STOP_TYPE_WORD,
     STOP_TYPE_LIMIT,
+    STOP_TYPE_BUDGET,
 };
 
 enum server_control_action {

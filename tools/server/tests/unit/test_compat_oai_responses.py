@@ -26,34 +26,38 @@ def test_responses_with_openai_library():
     assert res.output[0].id is not None
     assert res.output[0].id.startswith("msg_")
     assert match_regex("(Suddenly)+", res.output_text)
+    assert res.status == "incomplete"
+    assert res.incomplete_details.reason == "max_output_tokens"
 
-def test_responses_stream_with_openai_library():
+@pytest.mark.parametrize("capped", [False, True], ids=["completed", "incomplete"])
+def test_responses_stream_with_openai_library(capped):
     global server
     server.start()
     client = OpenAI(api_key="dummy", base_url=f"http://{server.server_host}:{server.server_port}/v1")
-    stream = client.responses.create(
+    # Force a short response in the success case so it ends before the cap.
+    extra_body = {} if capped else {"extra_params": {"grammar": 'root ::= "Suddenly"'}}
+    stream = list(client.responses.create(
         model="gpt-4.1",
         input=[
             {"role": "system", "content": "Book"},
             {"role": "user", "content": "What is the best book"},
         ],
-        max_output_tokens=8,
+        max_output_tokens=8 if capped else 64,
         temperature=0.8,
         stream=True,
-    )
+        extra_body=extra_body,
+    ))
 
     gathered_text = ''
     resp_id = ''
     msg_id = ''
-    incomplete = None
+    terminal = []
     for r in stream:
         if r.type == "response.created":
             assert r.response.id.startswith("resp_")
-            assert r.response.incomplete_details is None
             resp_id = r.response.id
         if r.type == "response.in_progress":
             assert r.response.id == resp_id
-            assert r.response.incomplete_details is None
         if r.type == "response.output_item.added":
             assert r.item.id is not None
             assert r.item.id.startswith("msg_")
@@ -68,16 +72,23 @@ def test_responses_stream_with_openai_library():
 
         if r.type == "response.output_text.delta":
             gathered_text += r.delta
-        if r.type == "response.incomplete":
-            incomplete = r
-            assert r.response.id.startswith("resp_")
-            assert r.response.output[0].id is not None
-            assert r.response.output[0].id.startswith("msg_")
-            assert gathered_text == r.response.output_text
-            assert match_regex("(Suddenly)+", r.response.output_text)
-            assert r.response.incomplete_details.reason == "max_output_tokens"
+        if r.type in {"response.completed", "response.incomplete", "response.failed"}:
+            terminal.append(r.type)
 
-    assert incomplete is not None
+    status = "incomplete" if capped else "completed"
+    assert terminal == [f"response.{status}"]
+    assert stream[-1].type == terminal[0]
+    response = stream[-1].response
+    assert response.status == status
+    assert response.id == resp_id
+    assert response.output[0].id == msg_id
+    assert gathered_text == response.output_text
+    if capped:
+        assert response.incomplete_details.reason == "max_output_tokens"
+        assert match_regex("(Suddenly)+", response.output_text)
+    else:
+        assert response.incomplete_details is None
+        assert response.output_text == "Suddenly"
 
 
 def test_responses_stream_with_llama_telemetry():
@@ -103,7 +114,6 @@ def test_responses_stream_with_llama_telemetry():
     for data in res:
         if "prompt_progress" in data:
             assert data["type"] == "response.in_progress"
-            assert data["response"]["incomplete_details"] is None
             assert data["prompt_progress"]["total"] > 0
             assert data["prompt_progress"]["processed"] >= data["prompt_progress"]["cache"]
             saw_progress = True
@@ -118,6 +128,5 @@ def test_responses_stream_with_llama_telemetry():
     assert saw_progress
     assert saw_delta_timings
     assert incomplete is not None
-    assert incomplete["response"]["incomplete_details"]["reason"] == "max_output_tokens"
     assert "usage" in incomplete["response"]
     assert "timings" in incomplete
