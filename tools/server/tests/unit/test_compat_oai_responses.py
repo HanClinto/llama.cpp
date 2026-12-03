@@ -29,12 +29,14 @@ def test_responses_with_openai_library():
     assert res.status == "incomplete"
     assert res.incomplete_details.reason == "max_output_tokens"
 
-@pytest.mark.parametrize("capped", [False, True], ids=["completed", "incomplete"])
+@pytest.mark.parametrize("capped", [
+    pytest.param(False, id="completed-before-cap"),  # Grammar ends generation after "Suddenly".
+    pytest.param(True, id="incomplete-at-cap"),      # The unconstrained fixture hits its eight-token budget.
+])
 def test_responses_stream_with_openai_library(capped):
     global server
     server.start()
     client = OpenAI(api_key="dummy", base_url=f"http://{server.server_host}:{server.server_port}/v1")
-    # Force a short response in the success case so it ends before the cap.
     extra_body = {} if capped else {"extra_params": {"grammar": 'root ::= "Suddenly"'}}
     stream = list(client.responses.create(
         model="gpt-4.1",
@@ -89,6 +91,25 @@ def test_responses_stream_with_openai_library(capped):
     else:
         assert response.incomplete_details is None
         assert response.output_text == "Suddenly"
+
+
+def test_responses_context_limit():
+    global server
+    server.n_ctx = 256
+    server.n_slots = 1
+    server.enable_ctx_shift = False
+    server.start()
+
+    res = server.make_request("POST", "/v1/responses", data={
+        "input": "Book",
+        "max_output_tokens": 1024,
+        # The context fills before the grammar can end or the output budget runs out.
+        "extra_params": {"grammar": 'root ::= "Suddenly"{512}'},
+    })
+    assert res.status_code == 200
+    assert 0 < res.body["usage"]["output_tokens"] < 1024
+    assert res.body["status"] == "incomplete"
+    assert res.body["incomplete_details"] == {"reason": "context_limit"}
 
 
 def test_responses_stream_with_llama_telemetry():

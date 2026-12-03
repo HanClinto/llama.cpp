@@ -242,11 +242,13 @@ json result_prompt_progress::to_json() const {
 
 static inline std::string stop_type_to_str(stop_type type) {
     switch (type) {
-        case STOP_TYPE_EOS:   return "eos";
-        case STOP_TYPE_WORD:  return "word";
-        case STOP_TYPE_LIMIT:
-        case STOP_TYPE_BUDGET: return "limit";
-        default:              return "none";
+        case STOP_TYPE_EOS:              return "eos";
+        case STOP_TYPE_WORD:             return "word";
+        case STOP_TYPE_TOKEN_LIMIT:
+        case STOP_TYPE_CONTEXT_LIMIT:
+        case STOP_TYPE_INDENTATION_LIMIT:
+        case STOP_TYPE_TIME_LIMIT:       return "limit";
+        default:                        return "none";
     }
 }
 
@@ -524,15 +526,24 @@ struct responses_termination {
     json incomplete_details;
 };
 
-static responses_termination responses_termination_for(stop_type stop) {
+static const char * responses_incomplete_reason(stop_type stop) {
     switch (stop) {
-        case STOP_TYPE_BUDGET:
-            return {"incomplete", "response.incomplete", json {{"reason", "max_output_tokens"}}};
-        case STOP_TYPE_LIMIT:
-            return {"incomplete", "response.incomplete", nullptr};
-        default:
-            return {"completed", "response.completed", nullptr};
+        case STOP_TYPE_TOKEN_LIMIT:       return "max_output_tokens";
+        case STOP_TYPE_CONTEXT_LIMIT:     return "context_limit";
+        case STOP_TYPE_INDENTATION_LIMIT: return "indentation_limit";
+        case STOP_TYPE_TIME_LIMIT:        return "time_limit";
+        case STOP_TYPE_NONE:
+        case STOP_TYPE_EOS:
+        case STOP_TYPE_WORD:              return nullptr;
     }
+    GGML_ABORT("invalid stop type");
+}
+
+static responses_termination responses_termination_for(stop_type stop) {
+    if (const char * reason = responses_incomplete_reason(stop)) {
+        return {"incomplete", "response.incomplete", json {{"reason", reason}}};
+    }
+    return {"completed", "response.completed", nullptr};
 }
 
 json server_task_result_cmpl_final::to_json_oaicompat_resp() {

@@ -938,12 +938,28 @@ static void test_pcm_f32_to_s16(testing & t) {
 }
 
 static void test_responses_termination(testing & t) {
-    for (const auto stop : {STOP_TYPE_EOS, STOP_TYPE_BUDGET, STOP_TYPE_LIMIT}) {
+    const struct {
+        stop_type stop;
+        const char * legacy_stop;
+        const char * reason;
+    } cases[] = {
+        // EOS and matched stop strings are normal completion, with no incomplete details.
+        {STOP_TYPE_EOS,               "eos",   nullptr},
+        {STOP_TYPE_WORD,              "word",  nullptr},
+        // Responses explains each cutoff; /completion still reports all of them as "limit".
+        {STOP_TYPE_TOKEN_LIMIT,       "limit", "max_output_tokens"},
+        {STOP_TYPE_CONTEXT_LIMIT,     "limit", "context_limit"},
+        {STOP_TYPE_INDENTATION_LIMIT, "limit", "indentation_limit"},
+        {STOP_TYPE_TIME_LIMIT,        "limit", "time_limit"},
+    };
+    for (const auto & [stop, legacy_stop, reason] : cases) {
         server_task_result_cmpl_final result{};
         result.stop = stop;
-        const char * status = stop == STOP_TYPE_EOS ? "completed" : "incomplete";
-        const char * event = stop == STOP_TYPE_EOS ? "response.completed" : "response.incomplete";
-        const json details = stop == STOP_TYPE_BUDGET ? json {{"reason", "max_output_tokens"}} : json(nullptr);
+        const char * status = reason ? "incomplete" : "completed";
+        const char * event = reason ? "response.incomplete" : "response.completed";
+        const json details = reason ? json {{"reason", reason}} : json(nullptr);
+
+        t.assert_true("legacy stop type", result.to_json_non_oaicompat().at("stop_type") == legacy_stop);
 
         const json response = result.to_json_oaicompat_resp();
         t.assert_true("response status", response.at("status") == status);
