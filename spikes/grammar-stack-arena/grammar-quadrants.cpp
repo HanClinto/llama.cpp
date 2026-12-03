@@ -27,8 +27,8 @@ static std::string read(const char * path) {
 }
 
 int main(int argc, char ** argv) {
-    if (argc != 8) {
-        std::cerr << "usage: grammar-quadrants MODEL GRAMMAR INPUT {one|full} REPS MAX_TOKENS MASK_OUT_OR_DASH\n";
+    if (argc != 8 && argc != 10) {
+        std::cerr << "usage: grammar-quadrants MODEL GRAMMAR INPUT {one|full} REPS MAX_TOKENS MASK_OUT_OR_DASH [TRIGGER STEP_CSV]\n";
         return 1;
     }
     const std::string mode = argv[4];
@@ -37,10 +37,18 @@ int main(int argc, char ** argv) {
     const auto grammar = read(argv[2]);
     const auto input = read(argv[3]);
     const bool full = mode == "full";
+    const bool lazy = argc == 10;
+    const char * trigger = lazy ? argv[8] : nullptr;
     if ((!full && mode != "one") || reps < 1 || max_tokens < 1 || input.empty()) {
         return 2;
     }
     std::ofstream masks;
+    std::ofstream steps;
+    if (lazy) {
+        steps.open(argv[9]);
+        if (!steps) return 3;
+        steps << "rep,step,token,begin_byte,end_byte,awaiting_trigger,live_stacks,apply_us,accept_us\n";
+    }
     if (full && std::string(argv[7]) != "-") {
         masks.open(argv[7]);
         if (!masks) return 3;
@@ -63,11 +71,20 @@ int main(int argc, char ** argv) {
         for (int i = 0; i < n_vocab; ++i) clean.push_back({i, 0.0f, 0.0f});
     }
     auto candidates = clean;
+    std::vector<size_t> offsets{0};
+    if (lazy) {
+        std::vector<char> piece(1024);
+        for (auto token : trace) {
+            const int n = llama_token_to_piece(vocab, token, piece.data(), piece.size(), 0, false);
+            if (n < 1) return 5;
+            offsets.push_back(offsets.back() + n);
+        }
+    }
 
     std::cout << "rep,tokens,vocab,mean_live_stacks,max_live_stacks,init_us,apply_us_per_token,accept_us_per_token\n";
     for (int rep = 0; rep < reps; ++rep) {
         auto begin = clock_type::now();
-        auto * g = llama_grammar_init_impl(vocab, grammar.c_str(), "root", false, nullptr, 0, nullptr, 0);
+        auto * g = llama_grammar_init_impl(vocab, grammar.c_str(), "root", lazy, lazy ? &trigger : nullptr, lazy ? 1 : 0, nullptr, 0);
         const double init = us(begin, clock_type::now());
         if (!g) return 6;
         size_t sum_stacks = 0;
@@ -77,6 +94,7 @@ int main(int argc, char ** argv) {
         for (size_t step = 0; step < trace.size(); ++step) {
             const auto token = trace[step];
             const size_t n_stacks = llama_grammar_get_stacks(g).size();
+            const bool awaiting_trigger = g->awaiting_trigger;
             sum_stacks += n_stacks;
             max_stacks = std::max(max_stacks, n_stacks);
             if (full) std::copy(clean.begin(), clean.end(), candidates.begin());
@@ -84,7 +102,8 @@ int main(int argc, char ** argv) {
             llama_token_data_array arr{full ? candidates.data() : &one, full ? candidates.size() : 1, -1, false};
             begin = clock_type::now();
             llama_grammar_apply_impl(*g, &arr);
-            apply += us(begin, clock_type::now());
+            const double apply_step = us(begin, clock_type::now());
+            apply += apply_step;
             if (!std::isfinite(full ? candidates[token].logit : one.logit)) {
                 std::cerr << "Trace token rejected at step " << step << ": " << token << '\n';
                 return 7;
@@ -98,7 +117,12 @@ int main(int argc, char ** argv) {
             }
             begin = clock_type::now();
             llama_grammar_accept_impl(*g, token);
-            accept += us(begin, clock_type::now());
+            const double accept_step = us(begin, clock_type::now());
+            accept += accept_step;
+            if (lazy) {
+                steps << rep << ',' << step << ',' << token << ',' << offsets[step] << ',' << offsets[step + 1] << ','
+                      << awaiting_trigger << ',' << n_stacks << ',' << apply_step << ',' << accept_step << '\n';
+            }
         }
         llama_grammar_free_impl(g);
         std::cout << rep << ',' << trace.size() << ',' << n_vocab << ','
@@ -113,5 +137,9 @@ int main(int argc, char ** argv) {
             std::cerr << "Failed to write mask file: " << argv[7] << '\n';
             return 8;
         }
+    }
+    if (steps.is_open()) {
+        steps.close();
+        if (!steps) return 8;
     }
 }

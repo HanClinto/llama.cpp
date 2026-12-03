@@ -53,3 +53,22 @@ On the shared `omarchy5090` host, all three traces had exact allowed-token-ID pa
 | Complex: PostgreSQL | 49.8 / 153 | 211.651 / 158.018 | 19848.662 / 17256.100 |
 
 The simple fixture barely changes. The complex fixtures benefit more on the happy path, but PostgreSQL also shows an improvement in the forced full mask itself (apply: 19792.375 / 17214.400 us per token). Live stack count is not a standalone proxy for mask cost. These numbers exclude inference, tokenizer setup, and initialization of the grammar itself. The 2,112 raw measurement rows live in `quadrants-checked/samples.csv` in the remote experiment directory above. The checked run used `python -O`; the probe also correctly failed a mask write to `/dev/full`.
+
+## Terminal shortcut ablation
+
+The shortcut-only build uses the upstream vector closure for rule references and skips the worklist only for a terminal or empty stack. Against its paired baseline it did not reproduce the PostgreSQL improvement: 211.2 / 215.7 us per token on the happy path and 19.43 / 19.90 ms under the full mask (baseline / shortcut). The overlapping synthetic fixture moved by less than 1% in both modes. See `quadrants-shortcut-summary.txt` in the remote experiment directory. The runner labels its second executable `arena` even when it is the shortcut-only build.
+
+## Lazy tool catalog
+
+`run-lazy-catalog.py` generates a JSON-shaped lazy grammar for 128 tool names with simple arguments, including overlapping name prefixes. It uses a real lazy trigger and normal grammar initialization, including prefix factoring. It is a synthetic catalog, not the output of a particular chat template. Run it with the same probe binaries:
+
+```sh
+python3 run-lazy-catalog.py /path/to/small-test-f16.gguf lazy-results \
+    ./baseline-quadrants ./arena-quadrants --cpu 2
+```
+
+The trace emits `files_search` over two tokens. It has 128 live stacks before `files`, eight before `_search`, and at most two once arguments start. In the original arena comparison, the forced full-mask median at `files` was about 5.6 ms on both builds, and at `_search` it was about 1.05 ms. The catalog runner checks exact full-mask parity before timing and records every step separately. Its forced mode masks every token after the trigger; it does not assume real decoding falls back on every token or report the actual fallback rate. Raw data for the original arena is under `lazy-catalog/` in the remote experiment directory.
+
+## Readable version
+
+The follow-up keeps the original LIFO traversal, terminal switch, and alternate scan. A private header implements stack representation and interning; the closure search only uses stack IDs. Materialized output vectors are moved into the result. Before moving the helper verbatim into its header, the readable version retained the PostgreSQL speedup (210.6 / 150.7 us per token happy path; 19.53 / 16.85 ms full mask). The final layout was rebuilt, passed all three grammar test binaries, and matched exact masks for chess, overlap, PostgreSQL, and the lazy catalog. In the final catalog run, checking `files` alone was 8.92 / 6.59 us and forcing the full mask was 5.49 / 5.44 ms (baseline / readable arena). See `quadrants-readable-summary.txt` and `lazy-catalog-final-summary.txt` in the remote experiment directory.
