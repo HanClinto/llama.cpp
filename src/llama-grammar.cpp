@@ -1,4 +1,5 @@
 #include "llama-grammar.h"
+#include "llama-grammar-stack-arena.h"
 
 #include "llama-impl.h"
 #include "llama-vocab.h"
@@ -8,7 +9,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
-#include <set>
 #include <numeric>
 #include <stdexcept>
 
@@ -973,54 +973,50 @@ static void llama_grammar_advance_stack(
         const llama_grammar_rules  & rules,
         const llama_grammar_stack  & stack,
         llama_grammar_stacks & new_stacks) {
-    std::vector<llama_grammar_stack> todo;
-    todo.push_back(stack);
-
-    auto stack_cmp = [](const llama_grammar_stack & a, const llama_grammar_stack & b) {
-        return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(),
-            [](const llama_grammar_element * pa, const llama_grammar_element * pb) {
-                return pa < pb;  // Compare pointer addresses
+    if (stack.empty() || stack.back()->type != LLAMA_GRETYPE_RULE_REF) {
+        if (!stack.empty()) {
+            switch (stack.back()->type) {
+                case LLAMA_GRETYPE_CHAR:
+                case LLAMA_GRETYPE_CHAR_NOT:
+                case LLAMA_GRETYPE_CHAR_ANY:
+                case LLAMA_GRETYPE_TOKEN:
+                case LLAMA_GRETYPE_TOKEN_NOT: break;
+                default: GGML_ABORT("fatal error");
             }
-        );
-    };
+        }
+        if (std::find(new_stacks.begin(), new_stacks.end(), stack) == new_stacks.end()) {
+            new_stacks.push_back(stack);
+        }
+        return;
+    }
 
-    std::set<llama_grammar_stack, decltype(stack_cmp)> seen(stack_cmp);
-
+    grammar_stack_arena arena;
+    std::vector<grammar_stack_arena::id> todo{arena.push_stack(stack)};
     while (!todo.empty()) {
-        llama_grammar_stack curr_stack_candidate = std::move(todo.back());
+        const auto current = todo.back();
         todo.pop_back();
-
-        auto [curr_stack_it, inserted] = seen.insert(std::move(curr_stack_candidate));
-        if (!inserted) {
+        if (!arena.visit(current)) {
             continue;
         }
-        const llama_grammar_stack & curr_stack = *curr_stack_it;
-
-        if (curr_stack.empty()) {
-            if (std::find(new_stacks.begin(), new_stacks.end(), curr_stack) == new_stacks.end()) {
-                new_stacks.emplace_back(curr_stack);
+        if (current == grammar_stack_arena::empty) {
+            if (std::find(new_stacks.begin(), new_stacks.end(), llama_grammar_stack{}) == new_stacks.end()) {
+                new_stacks.emplace_back();
             }
             continue;
         }
 
-        const llama_grammar_element * pos = curr_stack.back();
-
+        const auto * pos = arena.peek(current);
         switch (pos->type) {
         case LLAMA_GRETYPE_RULE_REF: {
             const size_t                  rule_id = static_cast<size_t>(pos->value);
             const llama_grammar_element * subpos  = rules[rule_id].data();
+            auto parent = arena.pop(current);
+            if (!llama_grammar_is_end_of_sequence(pos + 1)) {
+                parent = arena.push(parent, pos + 1);
+            }
             do {
-                // init new stack without the top (pos)
-                llama_grammar_stack next_stack(curr_stack.begin(), curr_stack.end() - 1);
-                if (!llama_grammar_is_end_of_sequence(pos + 1)) {
-                    // if this rule ref is followed by another element, add that to stack
-                    next_stack.push_back(pos + 1);
-                }
-                if (!llama_grammar_is_end_of_sequence(subpos)) {
-                    // if alternate is nonempty, add to stack
-                    next_stack.push_back(subpos);
-                }
-                todo.push_back(std::move(next_stack));
+                // Empty alternatives resume at the same parent.
+                todo.push_back(llama_grammar_is_end_of_sequence(subpos) ? parent : arena.push(parent, subpos));
                 while (!llama_grammar_is_end_of_sequence(subpos)) {
                     // scan to end of alternate def
                     subpos++;
@@ -1038,12 +1034,13 @@ static void llama_grammar_advance_stack(
         case LLAMA_GRETYPE_CHAR_NOT:
         case LLAMA_GRETYPE_CHAR_ANY:
         case LLAMA_GRETYPE_TOKEN:
-        case LLAMA_GRETYPE_TOKEN_NOT:
-            if (std::find(new_stacks.begin(), new_stacks.end(), curr_stack) == new_stacks.end()) {
-                // only add the stack if it's not a duplicate of one we already have
-                new_stacks.emplace_back(curr_stack);
+        case LLAMA_GRETYPE_TOKEN_NOT: {
+            auto result = arena.materialize(current);
+            if (std::find(new_stacks.begin(), new_stacks.end(), result) == new_stacks.end()) {
+                new_stacks.push_back(std::move(result));
             }
             break;
+        }
         default:
             // end of alternate (LLAMA_GRETYPE_END, LLAMA_GRETYPE_ALT) or middle of char range
             // (LLAMA_GRETYPE_CHAR_ALT, LLAMA_GRETYPE_CHAR_RNG_UPPER) or token set (LLAMA_GRETYPE_TOKEN_ALT, LLAMA_GRETYPE_TOKEN_RNG_UPPER); stack should never be left on those
