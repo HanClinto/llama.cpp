@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <bitset>
 #include <cstdint>
 #include <limits>
 #include <numeric>
@@ -1678,6 +1679,28 @@ struct llama_grammar * llama_grammar_clone_impl(const struct llama_grammar & gra
     return new llama_grammar(grammar);
 }
 
+static bool llama_grammar_get_ascii_starts(const llama_grammar_stacks & stacks, std::bitset<128> & starts) {
+    for (const auto & stack : stacks) {
+        if (stack.empty()) {
+            continue;
+        }
+        const auto * pos = stack.back();
+        if (pos->type != LLAMA_GRETYPE_CHAR) {
+            return false;
+        }
+        do {
+            const uint32_t lo = pos->value;
+            const bool range = pos[1].type == LLAMA_GRETYPE_CHAR_RNG_UPPER;
+            const uint32_t hi = range ? pos[1].value : lo;
+            for (uint32_t c = lo; c < starts.size() && c <= hi; ++c) {
+                starts.set(c);
+            }
+            pos += range ? 2 : 1;
+        } while (pos->type == LLAMA_GRETYPE_CHAR_ALT);
+    }
+    return true;
+}
+
 void llama_grammar_apply_impl(const struct llama_grammar & grammar, llama_token_data_array * cur_p) {
     GGML_ASSERT(grammar.vocab != nullptr);
 
@@ -1699,6 +1722,9 @@ void llama_grammar_apply_impl(const struct llama_grammar & grammar, llama_token_
     llama_grammar_candidates candidates_grammar;
     candidates_grammar.reserve(cur_p->size);
 
+    std::bitset<128> ascii_starts;
+    const bool filter_ascii = cur_p->size >= 256 && grammar.partial_utf8.n_remain == 0 &&
+                              llama_grammar_get_ascii_starts(grammar.stacks, ascii_starts);
     for (size_t i = 0; i < cur_p->size; ++i) {
         const llama_token id      = cur_p->data[i].id;
         const std::string & piece = grammar.vocab->token_to_piece(id);
@@ -1708,6 +1734,9 @@ void llama_grammar_apply_impl(const struct llama_grammar & grammar, llama_token_
                 cur_p->data[i].logit = -INFINITY;
             }
         } else if (piece.empty() || piece[0] == 0) {
+            cur_p->data[i].logit = -INFINITY;
+        } else if (const auto first = static_cast<uint8_t>(piece[0]);
+                   filter_ascii && first < ascii_starts.size() && !ascii_starts.test(first)) {
             cur_p->data[i].logit = -INFINITY;
         } else {
             candidates_decoded.push_back(llama_grammar_decode_utf8(piece, grammar.partial_utf8));
