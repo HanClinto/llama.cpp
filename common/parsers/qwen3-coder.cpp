@@ -1,68 +1,6 @@
 #include "parsers.h"
 
-static json lfm3_active_tools(const json & tools, const json & messages, const common_chat_tool_choice & choice) {
-    std::map<std::string, size_t> pending;
-    std::map<std::string, bool> referenced;
-    for (size_t i = 0; i < messages.size(); ++i) {
-        const auto & message = messages[i];
-        const auto role = message.value("role", "");
-        if (role != "tool") {
-            pending.clear();
-            if (role == "assistant" && message.contains("tool_calls")) {
-                for (const auto & call : message.at("tool_calls")) {
-                    const auto id = call.value("id", "");
-                    if (!id.empty()) {
-                        ++pending[id];
-                    }
-                }
-            }
-            continue;
-        }
 
-        const auto call_id = message.value("tool_call_id", "");
-        const auto id = pending.find(call_id);
-        const bool matched = id != pending.end() && id->second == 1;
-        // LFM3 renders adjacent results for the same call as one result.
-        const bool more = i + 1 < messages.size() && messages[i + 1].value("role", "") == "tool" &&
-            messages[i + 1].value("tool_call_id", "") == call_id;
-        if (id != pending.end() && !more) {
-            pending.erase(id);
-        }
-        if (!message.contains("content") || !message.at("content").is_array()) {
-            continue;
-        }
-        for (const auto & part : message.at("content")) {
-            if (part.is_object() && part.value("type", "") == "tool_reference") {
-                if (!matched) {
-                    throw std::invalid_argument("tool_reference requires a matching tool call");
-                }
-                referenced.emplace(part.at("name").get<std::string>(), false);
-            }
-        }
-    }
-
-    json active = json::array();
-    for (const auto & tool : tools) {
-        const auto & fn = tool.at("function");
-        const auto name = fn.at("name").get<std::string>();
-        const auto ref = referenced.find(name);
-        if (ref != referenced.end()) {
-            ref->second = true;
-        }
-        if ((!fn.value("defer_loading", false) || ref != referenced.end()) && choice.allows(name)) {
-            active.push_back(tool);
-        }
-    }
-    for (const auto & ref : referenced) {
-        if (!ref.second) {
-            throw std::invalid_argument("tool_reference not found in tools: " + ref.first);
-        }
-    }
-    if (active.empty() && choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED) {
-        throw std::invalid_argument("tool_choice requires an eligible tool");
-    }
-    return active;
-}
 
 common_chat_params common_chat_params_init_qwen3_coder(const common_chat_template &          tmpl,
                                                               const autoparser::generation_params & inputs) {
@@ -70,19 +8,7 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
 
     const std::string GEN_PREFIX = "<|im_start|>assistant\n";
 
-    json active_tools;
-    const json * tools = &inputs.tools;
-    if (inputs.tools.is_array() && tmpl.source().find("<additional_tools>") != std::string::npos &&
-        tmpl.source().find("tool_reference") != std::string::npos) {
-        for (const auto & tool : inputs.tools) {
-            if (tool.at("function").value("defer_loading", false)) {
-                // The template still needs the full catalog to render references.
-                active_tools = lfm3_active_tools(inputs.tools, inputs.messages, inputs.tool_choice);
-                tools = &active_tools;
-                break;
-            }
-        }
-    }
+    const auto & tools = inputs.tools_for_parser();
 
     data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs);
     data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, inputs);
@@ -115,7 +41,7 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
         { COMMON_CHAT_ROLE_SYSTEM,    "<|im_start|>system"                },
     };
 
-    auto has_tools           = tools->is_array() && !tools->empty();
+    auto has_tools           = tools.is_array() && !tools.empty();
     auto has_response_format = inputs.json_schema.is_object() && !inputs.json_schema.empty();
     auto extract_reasoning   = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
     auto include_grammar     = has_response_format || (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE);
@@ -175,7 +101,7 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
             auto tool_calls = p.choice();
 
             auto tool_choice = p.choice();
-            foreach_function(*tools, [&](size_t tool_index, const json & tool) {
+            foreach_function(tools, [&](size_t tool_index, const json & tool) {
                 const auto & function = tool.at("function");
                 std::string  name     = function.at("name");
 

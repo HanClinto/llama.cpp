@@ -6475,6 +6475,50 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             assert_equals(true, rejects_request());
         }
 
+        {
+            // Add the GLM 5-style discovery blocks to the existing GLM parser fixture.
+            auto source = read_file("models/templates/GLM-4.7-Flash.jinja");
+            const std::string header = "{{ tool | tojson(ensure_ascii=False) }}";
+            source.replace(source.find(header), header.size(),
+                "{% if not tool.function.defer_loading %}{{ tool | tojson(ensure_ascii=False) }}{% endif %}");
+            const std::string tool_result = "{%- elif m.role == 'tool' -%}";
+            source.replace(source.find(tool_result), tool_result.size(), R"jinja(
+{%- elif m.role == 'tool' and m.content and m.content is not string and m.content[0].type == 'tool_reference' -%}
+<|observation|><tool_response><tools>
+{%- for ref in m.content -%}
+    {%- for tool in tools if tool.function.name == ref.name -%}
+        {{ tool | tojson }}
+    {%- endfor -%}
+{%- endfor -%}
+</tools></tool_response>
+{%- elif m.role == 'tool' -%}
+)jinja");
+            common_chat_templates_ptr tmpls(common_chat_templates_init(nullptr, source));
+            common_chat_templates_inputs inputs;
+            inputs.tools = deferred_tools;
+            inputs.messages = { discovered_messages.front() };
+            inputs.add_generation_prompt = true;
+            const auto initial = common_chat_templates_apply(tmpls.get(), inputs);
+            assert_contains(initial.grammar, "\"tool_search\"");
+            assert_not_contains(initial.grammar, "\"buy\"");
+            assert_not_contains(initial.prompt.str(), "Buy an item");
+
+            inputs.messages = discovered_messages;
+            const auto loaded = common_chat_templates_apply(tmpls.get(), inputs);
+            assert_contains(loaded.prompt.str(), "Buy an item");
+            assert_contains(loaded.grammar, "\"buy\"");
+            assert_not_contains(loaded.grammar, "\"sell\"");
+
+            common_chat_msg_content_part text;
+            text.type = "text";
+            text.text = "A text block before the reference";
+            auto & parts = inputs.messages.back().content_parts;
+            parts.insert(parts.begin(), text);
+            const auto text_first = common_chat_templates_apply(tmpls.get(), inputs);
+            assert_not_contains(text_first.prompt.str(), "Buy an item");
+            assert_not_contains(text_first.grammar, "\"buy\"");
+        }
+
         tst.test(
                "<tool_call>\n"
                "<function=buy>\n"

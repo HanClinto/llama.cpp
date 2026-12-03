@@ -517,6 +517,28 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat_stream() {
     return deltas;
 }
 
+static json responses_tool_call_item(const common_chat_tool_call & call, bool client_search, bool streaming_start = false) {
+    if (client_search && call.name == SERVER_RESPONSES_SEARCH_NAME) {
+        const json arguments = streaming_start ? json::object() : json::parse_no_throw(call.arguments);
+        return {
+            {"id",        "tsc_" + call.id},
+            {"type",      "tool_search_call"},
+            {"execution", "client"},
+            {"status",    streaming_start ? "in_progress" : arguments.is_object() ? "completed" : "incomplete"},
+            {"arguments", arguments.is_object() ? arguments : json(nullptr)},
+            {"call_id",   "call_" + call.id},
+        };
+    }
+    return {
+        {"id",        "fc_" + call.id},
+        {"type",      "function_call"},
+        {"status",    streaming_start ? "in_progress" : "completed"},
+        {"arguments", streaming_start ? "" : call.arguments},
+        {"call_id",   "call_" + call.id},
+        {"name",      call.name},
+    };
+}
+
 json server_task_result_cmpl_final::to_json_oaicompat_resp() {
     common_chat_msg msg;
     if (!oaicompat_msg.empty()) {
@@ -558,14 +580,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
     }
 
     for (const common_chat_tool_call & tool_call : oaicompat_msg.tool_calls) {
-        output.push_back(json {
-            {"id",        "fc_" + tool_call.id},
-            {"type",      "function_call"},
-            {"status",    "completed"},
-            {"arguments", tool_call.arguments},
-            {"call_id",   "call_" + tool_call.id},
-            {"name",      tool_call.name},
-        });
+        output.push_back(responses_tool_call_item(tool_call, generation_params.responses_client_search));
     }
 
     std::time_t t = std::time(0);
@@ -668,14 +683,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
 
     for (const common_chat_tool_call & tool_call : oaicompat_msg.tool_calls) {
         const size_t item_output_index = output_index++;
-        const json output_item = {
-            {"id",        "fc_" + tool_call.id},
-            {"type",      "function_call"},
-            {"status",    "completed"},
-            {"arguments", tool_call.arguments},
-            {"call_id",   "call_" + tool_call.id},
-            {"name",      tool_call.name}
-        };
+        const json output_item = responses_tool_call_item(tool_call, generation_params.responses_client_search);
         server_sent_events.push_back(json {
             {"event", "response.output_item.done"},
             {"data", json {
@@ -1012,6 +1020,7 @@ void server_task_result_cmpl_partial::update(task_result_state & state) {
     oai_resp_reasoning_id  = state.oai_resp_reasoning_id;
     oai_resp_message_id    = state.oai_resp_message_id;
     oai_resp_fc_id         = state.oai_resp_fc_id;
+    oai_resp_fc_is_search  = state.oai_resp_fc_is_search;
 
     // track if the accumulated message has any reasoning content
     anthropic_has_reasoning = !state.chat_msg.reasoning_content.empty();
@@ -1030,6 +1039,7 @@ void server_task_result_cmpl_partial::update(task_result_state & state) {
         }
         if (!diff.tool_call_delta.name.empty()) {
             state.oai_resp_fc_id = diff.tool_call_delta.id;
+            state.oai_resp_fc_is_search = responses_client_search && diff.tool_call_delta.name == SERVER_RESPONSES_SEARCH_NAME;
         }
     }
 }
@@ -1295,20 +1305,15 @@ json server_task_result_cmpl_partial::to_json_oaicompat_resp() {
                 {"data", json {
                     {"type",  "response.output_item.added"},
                     {"output_index", (anthropic_has_reasoning ? 1 : 0) + (text_block_started ? 1 : 0) + diff.tool_call_index},
-                    {"item", json {
-                        {"id",        "fc_" + diff.tool_call_delta.id},
-                        {"arguments", ""},
-                        {"call_id",   "call_" + diff.tool_call_delta.id},
-                        {"name",      diff.tool_call_delta.name},
-                        {"type",      "function_call"},
-                        {"status",    "in_progress"},
-                    }},
+                    {"item", responses_tool_call_item(diff.tool_call_delta, responses_client_search, true)},
                 }},
             });
             oai_resp_fc_id = diff.tool_call_delta.id;
+            oai_resp_fc_is_search = responses_client_search && diff.tool_call_delta.name == SERVER_RESPONSES_SEARCH_NAME;
         }
 
-        if (!diff.tool_call_delta.arguments.empty()) {
+        // Search has object-valued arguments; publish them on output_item.done.
+        if (!diff.tool_call_delta.arguments.empty() && !oai_resp_fc_is_search) {
             events.push_back(json {
                 {"event", "response.function_call_arguments.delta"},
                 {"data", json {

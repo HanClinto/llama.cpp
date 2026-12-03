@@ -1,7 +1,9 @@
 #include "server-chat.h"
 #include "server-common.h"
 
+#include <algorithm>
 #include <sstream>
+#include <unordered_set>
 
 json server_chat_convert_responses_tools(const json & tools) {
     if (!tools.is_array()) {
@@ -29,7 +31,31 @@ json server_chat_convert_responses_tools(const json & tools) {
     return chatcmpl_tools;
 }
 
-json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
+// common_json preserves member order; schema comparisons should not depend on it.
+static bool responses_schema_equal(const json & a, const json & b) {
+    if (a.is_object() && b.is_object()) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (const auto & [key, value] : a.items()) {
+            if (!b.contains(key) || !responses_schema_equal(value, b.at(key))) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (a.is_array() && b.is_array() && a.size() == b.size()) {
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (!responses_schema_equal(a.at(i), b.at(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return a == b;
+}
+
+json server_chat_convert_responses_to_chatcmpl(const json & response_body, bool * client_tool_search) {
     if (!response_body.contains("input")) {
         throw std::invalid_argument("'input' is required");
     }
@@ -41,6 +67,41 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
     json chatcmpl_body = response_body;
     chatcmpl_body.erase("input");
     std::vector<json> chatcmpl_messages;
+    json chatcmpl_tools = json::array();
+    bool has_client_search = false;
+    if (response_body.contains("tools")) {
+        const auto & tools = response_body.at("tools");
+        if (!tools.is_array()) {
+            throw std::invalid_argument("'tools' must be an array of objects");
+        }
+        json functions = json::array();
+        for (const auto & tool : tools) {
+            if (json_value(tool, "type", std::string()) != SERVER_RESPONSES_SEARCH_NAME) {
+                functions.push_back(tool);
+                continue;
+            }
+            if (tool.value("execution", json()) != "client") {
+                throw std::invalid_argument("Responses tool_search supports only execution: 'client'");
+            }
+            if (has_client_search || !tool.value("parameters", json()).is_object()) {
+                throw std::invalid_argument("Responses requires a single client tool_search with a parameters object");
+            }
+            has_client_search = true;
+            functions.push_back({
+                {"type",        "function"},
+                {"name",        SERVER_RESPONSES_SEARCH_NAME},
+                {"description", json_value(tool, "description", std::string())},
+                {"parameters",  tool.at("parameters")},
+            });
+        }
+        chatcmpl_tools = server_chat_convert_responses_tools(functions);
+    }
+
+    // Track typed search calls independently of ordinary function calls. Results must
+    // follow their assistant turn, but may be interleaved with parallel function results.
+    std::unordered_set<std::string> pending_search_ids;
+    std::unordered_set<std::string> search_ids;
+    std::unordered_set<std::string> function_ids;
 
     if (response_body.contains("instructions")) {
         chatcmpl_messages.push_back({
@@ -68,6 +129,88 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
 
         for (json item : input_value) {
             bool merge_prev = !chatcmpl_messages.empty() && chatcmpl_messages.back().value("role", "") == "assistant";
+            const auto item_type = json_value(item, "type", std::string());
+            if (!merge_prev && item_type != "tool_search_output" && item_type != "function_call_output") {
+                pending_search_ids.clear();
+            }
+
+            if (item_type == "tool_search_call" || item_type == "tool_search_output") {
+                if (item.value("execution", json()) != "client") {
+                    throw std::invalid_argument("Responses " + item_type + " supports only execution: 'client'");
+                }
+                const auto status = item.value("status", json());
+                if (!status.is_null() && status != "completed") {
+                    throw std::invalid_argument("Responses " + item_type + " requires completed status");
+                }
+                const auto id = json_value(item, "call_id", std::string());
+                if (id.empty()) {
+                    throw std::invalid_argument("Responses " + item_type + " requires a non-empty call_id");
+                }
+                if (item_type == "tool_search_call") {
+                    if (!item.value("arguments", json()).is_object()) {
+                        throw std::invalid_argument("Responses tool_search_call requires an arguments object");
+                    }
+                    if (function_ids.count(id) || !search_ids.insert(id).second) {
+                        throw std::invalid_argument("Duplicate Responses tool_search_call call_id: " + id);
+                    }
+                    pending_search_ids.insert(id);
+                    item = {
+                        {"type",      "function_call"},
+                        {"name",      SERVER_RESPONSES_SEARCH_NAME},
+                        {"call_id",   id},
+                        {"arguments", item.at("arguments").dump()},
+                    };
+                } else {
+                    if (!pending_search_ids.erase(id)) {
+                        throw std::invalid_argument("Responses tool_search_output has no matching pending tool_search_call call_id: " + id);
+                    }
+                    if (!exists_and_is_array(item, "tools")) {
+                        throw std::invalid_argument("Responses tool_search_output requires a tools array");
+                    }
+                    json refs = json::array();
+                    std::unordered_set<std::string> names;
+                    for (json tool : item.at("tools")) {
+                        const auto name = json_value(tool, "name", std::string());
+                        if (tool.value("type", json()) != "function" || name.empty() || name == SERVER_RESPONSES_SEARCH_NAME) {
+                            throw std::invalid_argument("Responses tool_search_output supports only named, flat function tools");
+                        }
+                        tool["defer_loading"] = true;
+                        const json definition = server_chat_convert_responses_tools(json::array({tool})).at(0);
+                        bool found = false;
+                        for (const auto & known : chatcmpl_tools) {
+                            if (known.at("function").value("name", json()) == name) {
+                                const auto & fn = known.at("function");
+                                const auto & hit = definition.at("function");
+                                if (found || fn.value("defer_loading", json()) != true ||
+                                        fn.value("description", "") != hit.value("description", "") ||
+                                        !responses_schema_equal(fn.value("parameters", json::object()),
+                                                                hit.value("parameters", json::object()))) {
+                                    throw std::invalid_argument("Conflicting Responses tool_search_output definition: " + name);
+                                }
+                                found = true;
+                            }
+                        }
+                        if (!found) {
+                            chatcmpl_tools.push_back(definition);
+                        }
+                        if (names.insert(name).second) {
+                            refs.push_back({{"type", "tool_reference"}, {"name", name}});
+                        }
+                    }
+                    chatcmpl_messages.push_back({{"role", "tool"}, {"tool_call_id", id}, {"content", refs}});
+                    continue;
+                }
+            } else if (item_type == "function_call") {
+                const auto id = json_value(item, "call_id", std::string());
+                if (search_ids.count(id)) {
+                    throw std::invalid_argument("Duplicate Responses function_call call_id: " + id);
+                }
+                function_ids.insert(id);
+            } else if (item_type == "function_call_output") {
+                if (search_ids.count(json_value(item, "call_id", std::string()))) {
+                    throw std::invalid_argument("Responses client search call_id requires a tool_search_output");
+                }
+            }
 
             if (exists_and_is_string(item, "content")) {
                 // #responses_create-input-input_item_list-input_message-content-text_input
@@ -88,6 +231,7 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                     item.at("role") == "system" ||
                     item.at("role") == "developer")
             ) {
+                pending_search_ids.clear();
                 // #responses_create-input-input_item_list-item-input_message
                 std::vector<json> chatcmpl_content;
 
@@ -289,11 +433,36 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
 
     chatcmpl_body["messages"] = chatcmpl_messages;
 
-    if (response_body.contains("tools")) {
-        const json chatcmpl_tools = server_chat_convert_responses_tools(response_body.at("tools"));
-        chatcmpl_body.erase("tools");
-        if (!chatcmpl_tools.empty()) {
-            chatcmpl_body["tools"] = chatcmpl_tools;
+    const bool uses_client_search = has_client_search || !search_ids.empty();
+    if (uses_client_search) {
+        const auto n_search = std::count_if(chatcmpl_tools.begin(), chatcmpl_tools.end(), [](const json & tool) {
+            return tool.at("function").value("name", json()) == SERVER_RESPONSES_SEARCH_NAME;
+        });
+        if (n_search > (has_client_search ? 1 : 0)) {
+            throw std::invalid_argument("Responses client search reserves the function name 'tool_search'");
+        }
+    }
+    if (client_tool_search) {
+        *client_tool_search = has_client_search;
+    }
+    chatcmpl_body.erase("tools");
+    if (!chatcmpl_tools.empty()) {
+        chatcmpl_body["tools"] = chatcmpl_tools;
+    }
+
+    if (response_body.contains("tool_choice") && response_body.at("tool_choice").is_object()) {
+        const auto & choice = response_body.at("tool_choice");
+        const auto type = choice.value("type", json());
+        if (type == "function" && choice.contains("name")) {
+            if (!choice.value("namespace", json()).is_null()) {
+                throw std::invalid_argument("Responses function tool_choice with a namespace is not supported");
+            }
+            chatcmpl_body["tool_choice"] = {{"type", "function"}, {"function", {{"name", choice.at("name")}}}};
+        } else if (type == SERVER_RESPONSES_SEARCH_NAME) {
+            if (!has_client_search) {
+                throw std::invalid_argument("Responses tool_choice 'tool_search' requires a client tool_search definition");
+            }
+            chatcmpl_body["tool_choice"] = {{"type", "function"}, {"function", {{"name", SERVER_RESPONSES_SEARCH_NAME}}}};
         }
     }
 
@@ -344,6 +513,9 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         chatcmpl_body.erase("extra_params");
         if (response_body.at("extra_params").is_object()) {
             for (const auto & [key, value] : response_body.at("extra_params").items()) {
+                if (uses_client_search && (key == "tools" || key == "messages" || key == "tool_choice")) {
+                    throw std::invalid_argument("Responses client search does not allow extra_params to override " + key);
+                }
                 chatcmpl_body[key] = value;
             }
         }

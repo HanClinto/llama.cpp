@@ -54,6 +54,7 @@ namespace autoparser {
 struct generation_params {
     json                                  messages;
     json                                  tools;
+    json                                  parser_tools;
     common_chat_tool_choice               tool_choice = COMMON_CHAT_TOOL_CHOICE_AUTO;
     json                                  json_schema;
     bool                                  parallel_tool_calls = true;
@@ -72,6 +73,10 @@ struct generation_params {
     bool                                  add_inference = false;
     bool                                  mark_input    = true;  // whether to mark input strings in the jinja context
     common_peg_tokens                     specials;
+
+    const json & tools_for_parser() const {
+        return parser_tools.is_null() ? tools : parser_tools;
+    }
 
     bool has_continuation() const {
         return continue_final_message != COMMON_CHAT_CONTINUATION_NONE && !continue_msg.empty();

@@ -1711,6 +1711,25 @@ See [OpenAI Responses API documentation](https://platform.openai.com/docs/api-re
 
 `extra_params`: llama.cpp parameters that the Responses API has no field for, such as `seed`, `min_p` or `repeat_penalty`, as an object (e.g. `{"seed": 42, "min_p": 0.05}`). Its keys are merged into the converted request and behave as on `/v1/chat/completions`.
 
+**Client-executed tool search:** With a deferred-tool-aware chat template, declare
+one `{"type":"tool_search","execution":"client","parameters":{...}}` tool.
+When the response emits a `tool_search_call`, run the lookup in the client and
+replay the ordered input history with that item and a `tool_search_output` with
+`execution: "client"`, `status: "completed"`, the matching `call_id`, and a
+`tools` array of flat function definitions. These definitions are loaded at the
+result, not as eager tools; an empty array loads nothing. In a stream, the
+completed search arguments are available on `response.output_item.done`.
+Hosted search, namespaces, MCP results, `previous_response_id`, and
+`additional_tools` are not supported by this path.
+
+With the server running and a deferred-tool-aware template selected, run
+`python tools/server/tests/deferred_tool_smoke.py http://127.0.0.1:8080` from the
+repository root to check `/v1/messages` and `/v1/responses` without executing
+any tools. Add `--eligibility-only` to check replay and eligibility without
+requiring the model to generate tool calls. For runnable examples of both
+request flows in the server test suite, see
+[`test_deferred_tool_loading.py`](tests/unit/test_deferred_tool_loading.py).
+
 *Examples:*
 
 You can use either Python `openai` library with appropriate checkpoints:

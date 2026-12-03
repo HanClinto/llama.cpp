@@ -1593,6 +1593,74 @@ std::optional<common_chat_params> common_chat_try_specialized_template(
     return tmpl.params_init(tmpl, params);
 }
 
+static json deferred_parser_tools(const json & tools, const json & messages, const common_chat_tool_choice & choice, bool references_first) {
+    std::map<std::string, size_t> pending;
+    std::map<std::string, bool> referenced;
+    for (size_t i = 0; i < messages.size(); ++i) {
+        const auto & message = messages[i];
+        const auto role = message.value("role", "");
+        if (role != "tool") {
+            pending.clear();
+            if (role == "assistant" && message.contains("tool_calls")) {
+                for (const auto & call : message.at("tool_calls")) {
+                    const auto id = call.value("id", "");
+                    if (!id.empty()) {
+                        ++pending[id];
+                    }
+                }
+            }
+            continue;
+        }
+
+        const auto call_id = message.value("tool_call_id", "");
+        const auto id = pending.find(call_id);
+        const bool matched = id != pending.end() && id->second == 1;
+        // Adjacent results with the same ID belong to one call.
+        const bool more = i + 1 < messages.size() && messages[i + 1].value("role", "") == "tool" &&
+            messages[i + 1].value("tool_call_id", "") == call_id;
+        if (id != pending.end() && !more) {
+            pending.erase(id);
+        }
+        if (!message.contains("content") || !message.at("content").is_array()) {
+            continue;
+        }
+        const auto & content = message.at("content");
+        if (references_first && (content.empty() || !content[0].is_object() || content[0].value("type", "") != "tool_reference")) {
+            continue;
+        }
+        for (const auto & part : content) {
+            if (part.is_object() && part.value("type", "") == "tool_reference") {
+                if (!matched) {
+                    throw std::invalid_argument("tool_reference requires a matching tool call");
+                }
+                referenced.emplace(part.at("name").get<std::string>(), false);
+            }
+        }
+    }
+
+    json active = json::array();
+    for (const auto & tool : tools) {
+        const auto & fn = tool.at("function");
+        const auto name = fn.at("name").get<std::string>();
+        const auto ref = referenced.find(name);
+        if (ref != referenced.end()) {
+            ref->second = true;
+        }
+        if ((!fn.value("defer_loading", false) || ref != referenced.end()) && choice.allows(name)) {
+            active.push_back(tool);
+        }
+    }
+    for (const auto & ref : referenced) {
+        if (!ref.second) {
+            throw std::invalid_argument("tool_reference not found in tools: " + ref.first);
+        }
+    }
+    if (active.empty() && choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED) {
+        throw std::invalid_argument("tool_choice requires an eligible tool");
+    }
+    return active;
+}
+
 static common_chat_params common_chat_templates_apply_jinja(const struct common_chat_templates *        tmpls,
                                                             const struct common_chat_templates_inputs & inputs) {
     autoparser::generation_params params;
@@ -1676,6 +1744,16 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
     params.parallel_tool_calls = inputs.parallel_tool_calls;
 
     if (params.tools.is_array()) {
+        if (src.find("defer_loading") != std::string::npos && src.find("tool_reference") != std::string::npos) {
+            for (const auto & tool : params.tools) {
+                if (tool.at("function").value("defer_loading", false)) {
+                    // Keep the full catalog for template reference expansion.
+                    const bool references_first = src.find("<|observation|>") != std::string::npos;
+                    params.parser_tools = deferred_parser_tools(params.tools, params.messages, params.tool_choice, references_first);
+                    break;
+                }
+            }
+        }
         if (params.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE && !params.grammar.empty()) {
             throw std::runtime_error("Cannot specify grammar with tools");
         }
