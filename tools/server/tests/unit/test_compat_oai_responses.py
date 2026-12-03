@@ -29,25 +29,20 @@ def test_responses_with_openai_library():
     assert res.status == "incomplete"
     assert res.incomplete_details.reason == "max_output_tokens"
 
-@pytest.mark.parametrize("capped", [
-    pytest.param(False, id="completed-before-cap"),  # Grammar ends generation after "Suddenly".
-    pytest.param(True, id="incomplete-at-cap"),      # The unconstrained fixture hits its eight-token budget.
-])
-def test_responses_stream_with_openai_library(capped):
+def test_responses_stream_with_openai_library():
     global server
     server.start()
     client = OpenAI(api_key="dummy", base_url=f"http://{server.server_host}:{server.server_port}/v1")
-    extra_body = {} if capped else {"extra_params": {"grammar": 'root ::= "Suddenly"'}}
     stream = list(client.responses.create(
         model="gpt-4.1",
         input=[
             {"role": "system", "content": "Book"},
             {"role": "user", "content": "What is the best book"},
         ],
-        max_output_tokens=8 if capped else 64,
+        max_output_tokens=64,
         temperature=0.8,
         stream=True,
-        extra_body=extra_body,
+        extra_body={"extra_params": {"grammar": 'root ::= "Suddenly"'}},
     ))
 
     gathered_text = ''
@@ -77,39 +72,101 @@ def test_responses_stream_with_openai_library(capped):
         if r.type in {"response.completed", "response.incomplete", "response.failed"}:
             terminal.append(r.type)
 
-    status = "incomplete" if capped else "completed"
-    assert terminal == [f"response.{status}"]
+    assert terminal == ["response.completed"]
     assert stream[-1].type == terminal[0]
     response = stream[-1].response
-    assert response.status == status
+    assert response.status == "completed"
     assert response.id == resp_id
     assert response.output[0].id == msg_id
     assert gathered_text == response.output_text
-    if capped:
-        assert response.incomplete_details.reason == "max_output_tokens"
-        assert match_regex("(Suddenly)+", response.output_text)
-    else:
-        assert response.incomplete_details is None
-        assert response.output_text == "Suddenly"
+    assert response.incomplete_details is None
+    assert response.output_text == "Suddenly"
 
 
-def test_responses_context_limit():
+def test_responses_stream_max_output_tokens():
+    global server
+    server.start()
+
+    response = get_incomplete_response_from_stream({
+        "input": "Book",
+        "max_output_tokens": 8,
+        # The grammar prevents EOS before the output budget runs out.
+        "extra_params": {"grammar": 'root ::= "Suddenly"{64}'},
+    })
+    # The response actually exhausted its output budget.
+    assert response["usage"]["output_tokens"] == 8
+    # The token budget uses the standard Responses reason.
+    assert response["incomplete_details"] == {"reason": "max_output_tokens"}
+
+
+# These additional incomplete reasons are llama.cpp Responses extensions.
+def test_responses_llama_context_limit():
     global server
     server.n_ctx = 256
     server.n_slots = 1
     server.enable_ctx_shift = False
     server.start()
 
-    res = server.make_request("POST", "/v1/responses", data={
+    assert_llama_incomplete({
         "input": "Book",
         "max_output_tokens": 1024,
         # The context fills before the grammar can end or the output budget runs out.
         "extra_params": {"grammar": 'root ::= "Suddenly"{512}'},
-    })
+    }, "context_limit")
+
+
+def test_responses_llama_indentation_limit():
+    global server
+    server.start()
+
+    assert_llama_incomplete({
+        "input": "Book",
+        "max_output_tokens": 64,
+        # The second line starts without the required two spaces.
+        "extra_params": {"grammar": r'root ::= "Hello\nSuddenly\nSure"', "n_indent": 2},
+    }, "indentation_limit")
+
+
+def test_responses_llama_time_limit():
+    global server
+    server.n_ctx = 1024
+    server.n_slots = 1
+    server.n_threads = 1
+    server.start()
+
+    assert_llama_incomplete({
+        "input": "Book",
+        "max_output_tokens": 1024,
+        # Repeated newlines give the server a chance to stop after the deadline.
+        "extra_params": {"grammar": r'root ::= "Suddenly\n"{1024}', "t_max_predict_ms": 1},
+    }, "time_limit")
+
+
+def assert_llama_incomplete(data, reason):
+    res = server.make_request("POST", "/v1/responses", data=data)
+    # A cutoff returns partial output, not an HTTP error.
     assert res.status_code == 200
-    assert 0 < res.body["usage"]["output_tokens"] < 1024
-    assert res.body["status"] == "incomplete"
-    assert res.body["incomplete_details"] == {"reason": "context_limit"}
+    for response in (res.body, get_incomplete_response_from_stream(data)):
+        # Rule out an exhausted output budget or a rejection before sampling.
+        assert 0 < response["usage"]["output_tokens"] < data["max_output_tokens"]
+        # Both transports must distinguish this cutoff from normal completion.
+        assert response["status"] == "incomplete"
+        # Both transports must report the exact llama.cpp reason.
+        assert response["incomplete_details"] == {"reason": reason}
+
+
+def get_incomplete_response_from_stream(data):
+    events = list(server.make_stream_request("POST", "/v1/responses", data={**data, "stream": True}))
+    terminal = [event["type"] for event in events if event["type"] in {
+        "response.completed", "response.incomplete", "response.failed",
+    }]
+    # Require exactly one terminal event, at the end of the stream.
+    assert terminal == ["response.incomplete"]
+    assert events[-1]["type"] == "response.incomplete"
+    response = events[-1]["response"]
+    # The terminal event and its embedded response must agree.
+    assert response["status"] == "incomplete"
+    return response
 
 
 def test_responses_stream_with_llama_telemetry():
