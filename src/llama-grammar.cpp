@@ -1872,9 +1872,14 @@ void llama_grammar_accept_token(struct llama_grammar & grammar, llama_token toke
                 }
             }
 
-            for (auto & surviving_stack : current_stacks) {
-                if (std::find(stacks_new.begin(), stacks_new.end(), surviving_stack) == stacks_new.end()) {
-                    stacks_new.emplace_back(surviving_stack);
+            if (stacks_new.empty() && !current_stacks.empty()) {
+                // This frontier is either the initial singleton or already deduplicated by character advance.
+                stacks_new = std::move(current_stacks);
+            } else {
+                for (auto & surviving_stack : current_stacks) {
+                    if (std::find(stacks_new.begin(), stacks_new.end(), surviving_stack) == stacks_new.end()) {
+                        stacks_new.emplace_back(std::move(surviving_stack));
+                    }
                 }
             }
         }
