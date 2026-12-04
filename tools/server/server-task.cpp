@@ -242,13 +242,13 @@ json result_prompt_progress::to_json() const {
 
 static inline std::string stop_type_to_str(stop_type type) {
     switch (type) {
-        case STOP_TYPE_EOS:              return "eos";
-        case STOP_TYPE_WORD:             return "word";
+        case STOP_TYPE_EOS:               return "eos";
+        case STOP_TYPE_WORD:              return "word";
         case STOP_TYPE_TOKEN_LIMIT:
         case STOP_TYPE_CONTEXT_LIMIT:
         case STOP_TYPE_INDENTATION_LIMIT:
-        case STOP_TYPE_TIME_LIMIT:       return "limit";
-        default:                        return "none";
+        case STOP_TYPE_TIME_LIMIT:        return "limit";
+        default:                          return "none";
     }
 }
 
@@ -569,7 +569,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
                 {"type", "reasoning_text"},
             }})},
             {"encrypted_content", ""},
-            {"status", "completed"},
+            {"status",            "completed"},
         });
     }
 
@@ -607,7 +607,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp() {
         {"model",        oaicompat_model},
         {"object",       "response"},
         {"output",       output},
-        {"status", termination.status},
+        {"status",       termination.status},
         {"incomplete_details", termination.incomplete_details},
         {"usage",        json {
             {"input_tokens",  n_prompt_tokens},
@@ -731,7 +731,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
                 {"id",         oai_resp_id},
                 {"object",     "response"},
                 {"created_at", t},
-                {"status", termination.status},
+                {"status",     termination.status},
                 {"incomplete_details", termination.incomplete_details},
                 {"model",      oaicompat_model},
                 {"output",     output},
