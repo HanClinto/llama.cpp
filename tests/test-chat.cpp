@@ -8557,6 +8557,82 @@ static void test_chat_session() {
     }
 }
 
+static void test_chat_tool_call_boundaries() {
+    LOG_DBG("%s\n", __func__);
+    common_chat_templates_inputs inputs;
+    inputs.messages            = { message_user };
+    inputs.tools               = { special_function_tool };
+    inputs.parallel_tool_calls = true;
+    inputs.reasoning_format    = COMMON_REASONING_FORMAT_AUTO;
+
+    {
+        auto tmpls = read_templates("models/templates/Qwen-Qwen2.5-7B-Instruct.jinja");
+        const std::string call = "<tool_call>\n{\"name\":\"special_function\",\"arguments\":{\"arg1\":1}}\n";
+        common_chat_session session(tmpls.get(), nullptr, inputs);
+        const auto & calls = session.finish(common_chat_input(call + "</tool_call>\n" + call)).tool_calls;
+        // The first call closed. The second has the same JSON but is missing its outer delimiter.
+        assert_equals(size_t(2), calls.size());
+        assert_equals(calls[0].arguments, calls[1].arguments);
+        assert_equals(true, calls[0].complete);
+        assert_equals(false, calls[1].complete);
+
+        // The same parser accepts comma-separated calls in a single wrapper. A comma closes the
+        // first call, but the second call still needs the wrapper's closing delimiter.
+        const std::string object = "{\"name\":\"special_function\",\"arguments\":{\"arg1\":1}}";
+        for (const bool closed : {false, true}) {
+            common_chat_session grouped(tmpls.get(), nullptr, inputs);
+            const auto & grouped_calls = grouped.finish(common_chat_input("<tool_call>\n" + object + "," + object +
+                                                                          (closed ? "</tool_call>" : ""))).tool_calls;
+            assert_equals(size_t(2), grouped_calls.size());
+            assert_equals(true, grouped_calls[0].complete);
+            assert_equals(closed, grouped_calls[1].complete);
+        }
+    }
+    {
+        auto tmpls = read_templates("models/templates/openai-gpt-oss-120b.jinja");
+        const std::string call =
+            "<|start|>assistant to=functions.special_function<|channel|>analysis<|message|>{\"arg1\": 1}";
+        common_chat_session session(tmpls.get(), nullptr, inputs);
+        // <|call|> is an EOG token; the generated grammar must be able to end without it.
+        assert_equals(false, session.grammar().empty());
+        assert_equals(std::string::npos, session.grammar().find("<|call|>"));
+        common_chat_parser_params params;
+        params.parser = session.parser();
+        for (const bool closed : {false, true}) {
+            const auto msg = common_chat_parse(common_chat_input(call + (closed ? "<|call|>" : "")), false, params);
+            // Final argument JSON is not the Harmony call terminator.
+            assert_equals(size_t(1), msg.tool_calls.size());
+            assert_equals(closed, msg.tool_calls[0].complete);
+        }
+    }
+    {
+        auto tmpls = read_templates("models/templates/llm-jp-llm-jp-4.1-8b-thinking.jinja");
+        const std::string call =
+            "<|start|> assistant to=functions.special_function<|channel|> analysis<|message|> {\"arg1\": 1}";
+        common_chat_session session(tmpls.get(), nullptr, inputs);
+        common_chat_parser_params params;
+        params.parser = session.parser();
+        const auto msg = common_chat_parse(common_chat_input(call + "<|end|>" + call), false, params);
+        // The separator closes the first call even when the second ends without the EOG marker.
+        assert_equals(size_t(2), msg.tool_calls.size());
+        assert_equals(true, msg.tool_calls[0].complete);
+        assert_equals(false, msg.tool_calls[1].complete);
+    }
+    {
+        auto tmpls = read_templates("models/templates/Kimi-K2-Thinking.jinja");
+        const std::string call =
+            "<|tool_calls_section_begin|><|tool_call_begin|>functions.special_function:0<|tool_call_argument_begin|>{\"arg1\": 1}";
+        for (const bool closed : {false, true}) {
+            common_chat_session session(tmpls.get(), nullptr, inputs);
+            const auto & calls = session.finish(common_chat_input(call + (closed ? "<|tool_call_end|>" : ""))).tool_calls;
+            // Kimi still returns the parsed payload when it omits its optional closer.
+            assert_equals(size_t(1), calls.size());
+            assert_equals(std::string("{\"arg1\": 1}"), calls[0].arguments);
+            assert_equals(closed, calls[0].complete);
+        }
+    }
+}
+
 static void test_chat_json_depth() {
     LOG_DBG("%s\n", __func__);
     const auto arrays = [](size_t n) {
@@ -8888,6 +8964,7 @@ int main(int argc, char ** argv) {
         test_reasoning_effort_caps();
         test_prompt_parts();
         test_chat_session();
+        test_chat_tool_call_boundaries();
         test_chat_json_depth();
         test_reasoning_budget_tokens_per_request();
         test_reasoning_budget_message_per_request();

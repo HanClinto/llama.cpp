@@ -80,6 +80,7 @@ class common_chat_peg_builder : public common_peg_parser_builder {
     static constexpr const char * TOOL           = "tool";
     static constexpr const char * TOOL_OPEN      = "tool-open";
     static constexpr const char * TOOL_CLOSE     = "tool-close";
+    static constexpr const char * TOOL_END       = "tool-end";
     static constexpr const char * TOOL_ID        = "tool-id";
     static constexpr const char * TOOL_NAME      = "tool-name";
     static constexpr const char * TOOL_ARGS      = "tool-args";
@@ -102,7 +103,10 @@ class common_chat_peg_builder : public common_peg_parser_builder {
                         const common_peg_parser & p);
 
     // Low-level tag methods
+    // Wrap the full syntax of a single call, including required per-call closing markers.
     common_peg_parser tool(const common_peg_parser & p) { return tag(TOOL, p); }
+    // For formats that tolerate a missing end marker, only its presence finalizes the call.
+    common_peg_parser tool_end(const common_peg_parser & p) { return tag(TOOL_END, p); }
     common_peg_parser tool_open(const common_peg_parser & p) { return atomic(tag(TOOL_OPEN, p)); }
     common_peg_parser tool_close(const common_peg_parser & p) { return atomic(tag(TOOL_CLOSE, p)); }
     common_peg_parser tool_id(const common_peg_parser & p) { return atomic(tag(TOOL_ID, p)); }
@@ -138,6 +142,7 @@ class common_chat_peg_builder : public common_peg_parser_builder {
     // call_id_key: JSON key for string call ID (e.g., "id")
     // gen_call_id_key: JSON key for generated integer call ID (e.g., "tool_call_id")
     // parameters_order: order in which JSON fields should be parsed
+    // per_call_wrapper: the closing marker ends the final call, not a separate tool-call section
     common_peg_parser standard_json_tools(const std::string &              section_start,
                                           const std::string &              section_end,
                                           const common_json &   tools,
@@ -150,7 +155,8 @@ class common_chat_peg_builder : public common_peg_parser_builder {
                                           const std::string &              call_id_key = "",
                                           const std::string &              gen_call_id_key = "",
                                           const std::vector<std::string> & parameters_order = {},
-                                          bool                             accept_openai_wrapper = false);
+                                          bool                             accept_openai_wrapper = false,
+                                          bool                             per_call_wrapper = false);
 
     // Legacy-compatible helper for building XML/tagged style tool calls
     // Used by tests and manual parsers

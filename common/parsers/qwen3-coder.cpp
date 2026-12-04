@@ -155,16 +155,16 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
                     args = args + p.zero_or_more(p.choice(optional_args));
                 }
 
-                auto func = p.tool(p.tool_open("<function=" + p.tool_name(p.literal(name)) + ">\n") +
-                                   p.tool_args(args) +
-                                   p.tool_close(p.literal("</function>\n")));
+                auto func = p.tool_open("<function=" + p.tool_name(p.literal(name)) + ">\n") +
+                            p.tool_args(args) +
+                            p.tool_close(p.literal("</function>\n"));
 
                 tool_choice |= p.rule("tool-" + std::to_string(tool_index), func);
             });
 
             auto min_calls = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED ? 1 : 0;
 
-            auto tool_call_body = tool_choice + "</tool_call>" + p.space();
+            auto tool_call_body = p.tool(tool_choice + "</tool_call>") + p.space();
             auto tool_call      = p.rule("tool-call", "<tool_call>\n" + tool_call_body);
 
             // Qwen3-Coder models may occasionally omit the <tool_call> token.

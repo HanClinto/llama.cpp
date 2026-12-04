@@ -289,7 +289,25 @@ std::string common_chat_peg_mapper::normalize_container_value(const std::string 
 
 void common_chat_peg_mapper::from_ast(const common_peg_ast_arena &    arena,
                                       const common_peg_parse_result & parse_result_arg) {
-    arena.visit(parse_result_arg, [this](const common_peg_ast_node & node) { map(node); });
+    const auto visit = [&](const auto & self, common_peg_ast_id id) -> void {
+        if (id == COMMON_PEG_INVALID_AST_ID) {
+            return;
+        }
+        const auto & node = arena.get(id);
+        const size_t first_call = result.tool_calls.size();
+        map(node);
+        for (auto child : node.children) {
+            self(self, child);
+        }
+        // The mapper exposes calls before their complete syntax has been parsed.
+        if (node.tag == common_chat_peg_builder::TOOL && result.tool_calls.size() == first_call + 1) {
+            // If the JSON object is wrapped, the outer call tag determines completion.
+            result.tool_calls.back().complete = !node.is_partial;
+        }
+    };
+    for (auto id : parse_result_arg.nodes) {
+        visit(visit, id);
+    }
     // Flush any pending tool call that was started but never got a name
     // This happens during partial parsing when the tool call is incomplete
     if (pending_tool_call.has_value() && !pending_tool_call->name.empty()) {
@@ -386,6 +404,10 @@ void common_chat_peg_mapper::map(const common_peg_ast_node & node) {
         if (!text.empty() && text.front() == '{') {
             args_target() = std::string(text);
         }
+    }
+
+    if (node.tag == common_chat_peg_builder::TOOL_END && !node.is_partial && current_tool) {
+        current_tool->complete = true;
     }
 
     if (is_arg_open) {
@@ -942,7 +964,8 @@ common_peg_parser common_chat_peg_builder::standard_json_tools(
                                                        const std::string &              call_id_key,
                                                        const std::string &              gen_call_id_key,
                                                        const std::vector<std::string> & parameters_order,
-                                                       bool                             accept_openai_wrapper) {
+                                                       bool                             accept_openai_wrapper,
+                                                       bool                             per_call_wrapper) {
     if (!tools.is_array() || tools.empty()) {
         return eps();
     }
@@ -962,6 +985,15 @@ common_peg_parser common_chat_peg_builder::standard_json_tools(
         } else {
             tool_choices = build_json_tools_flat_keys(tools, effective_name_key, effective_args_key, call_id_key, gen_call_id_key, parameters_order, accept_openai_wrapper);
         }
+    }
+
+    if (per_call_wrapper && !section_end.empty()) {
+        auto boundary = array_wrapped ? literal("]") + space() + literal(section_end) : literal(section_end);
+        if (parallel_tool_calls) {
+            boundary = literal(",") | boundary;
+        }
+        // In a wrapper containing multiple objects, each separator closes only its preceding call.
+        tool_choices = tool(tool_choices + peek(space() + boundary));
     }
 
     // Build the section with markers
@@ -1103,6 +1135,7 @@ void common_chat_peg_gemma4_mapper::visit(const common_peg_ast_arena & arena, co
             if (!name_node.is_partial) {
                 common_chat_tool_call call;
                 call.name = std::string(name_node.text);
+                call.complete = !node.is_partial;
                 if (!args_node.children.empty()) {
                     call.arguments = gemma4_to_json(arena, args_node.children[0]);
                 }
@@ -1246,6 +1279,7 @@ void common_chat_peg_minimax_m3_mapper::visit(const common_peg_ast_arena & arena
             common_chat_tool_call call;
             call.name      = std::string(arena.get(name_id).text);
             call.arguments = minimax_m3_container_to_json(arena, node, /* is_object = */ true, !node.is_partial);
+            call.complete  = !node.is_partial;
             result.tool_calls.push_back(call);
         }
         return;

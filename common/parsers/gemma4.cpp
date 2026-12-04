@@ -372,14 +372,14 @@ common_chat_params common_chat_params_init_gemma4(const common_chat_template &  
                     LOG_WRN("%s: tool %s uses the generic argument parser: %s\n", __func__, name.c_str(), e.what());
                 }
 
-                tool_choice |= p.rule("tool-" + std::to_string(tool_index), p.tool(p.sequence({
+                tool_choice |= p.rule("tool-" + std::to_string(tool_index), p.sequence({
                     p.tool_open(p.tool_name(p.literal(name)) + p.peek(p.literal("{"))),
                     p.tool_args(args),
-                })));
+                }));
             });
 
             auto tool_call = p.trigger_rule("tool-call", p.repeat(
-                "<|tool_call>call:" + tool_choice + "<tool_call|>",
+                p.tool("<|tool_call>call:" + tool_choice + "<tool_call|>"),
                 /* min = */ inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED ? 1 : 0,
                 /* max = */ inputs.parallel_tool_calls ? -1 : 1
             ));

@@ -104,6 +104,7 @@ common_chat_params common_chat_params_init_llm_jp_harmony(const common_chat_temp
         }
 
         if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
+            data.preserved_tokens.push_back("<|call|>");
             auto tool_choice = p.choice();
 
             foreach_function(inputs.tools, [&](size_t tool_index, const json & tool) {
@@ -116,19 +117,24 @@ common_chat_params common_chat_params_init_llm_jp_harmony(const common_chat_temp
 
                 // recipient in role header
                 //   <|start|>assistant to=functions.NAME<|channel|>(commentary|analysis)[constraint]<|message|>ARGS
-                auto tool_in_role = p.tool(p.tool_open(func_name + channel + constraint + message) + args);
+                auto tool_in_role = p.tool_open(func_name + channel + constraint + message) + args;
 
                 // recipient in channel header
-                //   <|channel|>(commentary|analysis) to=functions.NAME[constraint]<|message|>ARGS
-                auto tool_in_channel = p.tool(p.tool_open(channel + func_name + constraint + message) + args);
+                //   <|start|>assistant<|channel|>(commentary|analysis) to=functions.NAME[constraint]<|message|>ARGS
+                auto tool_in_channel = p.tool_open(channel + func_name + constraint + message) + args;
 
                 tool_choice |= p.rule("tool-" + std::to_string(tool_index), tool_in_role | tool_in_channel);
             });
 
             // parallel calls are separated by <|end|>; inside the trigger rule so the lazy grammar covers all of them
-            auto tool_calls = inputs.parallel_tool_calls
-                ? tool_choice + p.zero_or_more(end + start + tool_choice)
-                : tool_choice;
+            auto call_end = p.optional(p.tool_end(p.literal("<|call|>")));
+            if (inputs.parallel_tool_calls) {
+                // Leave the <|end|> separator for the repetition to consume.
+                call_end = p.tool_end(p.peek(end)) | call_end;
+            }
+            // Recognize the EOG marker without requiring it from the sampler.
+            auto call = tool_choice + p.gbnf(call_end, "\"\"");
+            auto tool_calls = inputs.parallel_tool_calls ? call + p.zero_or_more(end + start + call) : call;
             auto tool_call  = p.trigger_rule("tool-call", tool_calls);
 
             if (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED) {

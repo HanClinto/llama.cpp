@@ -41,7 +41,7 @@ common_chat_params common_chat_params_init_gigachat_v3(
 
                 auto tool_open = p.tool_open(p.literal("{") << tool_name);
 
-                tool_choice |= p.rule("tool-" + std::to_string(i), tool_open << "," << tool_args << "}");
+                tool_choice |= p.rule("tool-" + std::to_string(i), p.tool(tool_open << "," << tool_args << "}"));
             }
 
             // Define the tool call structure

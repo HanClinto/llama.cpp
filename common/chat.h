@@ -36,6 +36,7 @@ struct common_chat_tool_call {
     std::string name;
     std::string arguments;
     std::string id;
+    bool complete = false; // Set only when the parser recognizes the full call.
 
     bool operator==(const common_chat_tool_call & other) const {
         return name == other.name && arguments == other.arguments && id == other.id;

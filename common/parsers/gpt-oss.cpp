@@ -101,6 +101,7 @@ common_chat_params common_chat_params_init_gpt_oss(const common_chat_template & 
         }
 
         if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
+            data.preserved_tokens.push_back("<|call|>");
             auto tool_choice = p.choice();
 
             foreach_function(inputs.tools, [&](size_t tool_index, const json & tool) {
@@ -113,16 +114,18 @@ common_chat_params common_chat_params_init_gpt_oss(const common_chat_template & 
 
                 // recipient in role header
                 //   <|start|>assistant to=functions.NAME<|channel|>(commentary|analysis)[constraint]<|message|>ARGS
-                auto tool_in_role = p.tool(p.tool_open(func_name + channel + constraint + p.literal("<|message|>")) + args);
+                auto tool_in_role = p.tool_open(func_name + channel + constraint + p.literal("<|message|>")) + args;
 
                 // recipient in channel header
-                //   <|channel|>(commentary|analysis) to=functions.NAME[constraint]<|message|>ARGS
-                auto tool_in_channel = p.tool(p.tool_open(channel + func_name + constraint + p.literal("<|message|>")) + args);
+                //   <|start|>assistant<|channel|>(commentary|analysis) to=functions.NAME[constraint]<|message|>ARGS
+                auto tool_in_channel = p.tool_open(channel + func_name + constraint + p.literal("<|message|>")) + args;
 
                 tool_choice |= p.rule("tool-" + std::to_string(tool_index), tool_in_role | tool_in_channel);
             });
 
-            auto tool_call  = p.trigger_rule("tool-call", tool_choice);
+            // The sampler must be able to end before the <|call|> EOG token.
+            auto call_end   = p.gbnf(p.optional(p.tool_end(p.literal("<|call|>"))), "\"\"");
+            auto tool_call  = p.trigger_rule("tool-call", tool_choice + call_end);
 
             if (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED) {
                 return p.zero_or_more(start + any) + start + tool_call;

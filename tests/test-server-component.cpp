@@ -7,6 +7,8 @@
 #include "../tools/server/server-slot-sched.h"
 #include "../tools/server/server-task.h"
 
+#include "chat-peg-parser.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -943,8 +945,8 @@ static void test_responses_tool_output_items(testing & t) {
     result.oaicompat_msg.reasoning_content = "Choose the tools.";
     result.oaicompat_msg.content           = "Checking.";
     result.oaicompat_msg.tool_calls = {
-        {"weather", "{\"city\":\"Paris\"}", "weather_id"},
-        {"clock",   "{}",                   "clock_id"},
+        {"weather", "{\"city\":\"Paris\"}", "weather_id", true},
+        {"clock",   "{}",                   "clock_id",   true},
     };
     result.stop = STOP_TYPE_EOS;
 
@@ -955,7 +957,12 @@ static void test_responses_tool_output_items(testing & t) {
     const json & output = terminal.at("data").at("response").at("output");
 
     size_t count = 0;
-    for (const auto & event : events) {
+    size_t finalized = 0;
+    for (size_t i = 0; i < events.size(); ++i) {
+        const auto & event = events[i];
+        if (event.at("event") == "response.function_call_arguments.done") {
+            ++finalized;
+        }
         if (event.at("event") != "response.output_item.done") {
             continue;
         }
@@ -971,12 +978,62 @@ static void test_responses_tool_output_items(testing & t) {
         // Associate each call with its own item and argument payload, in call order.
         t.assert_true("item id", item.at("id") == "fc_" + call.id);
         t.assert_true("arguments", item.at("arguments") == call.arguments);
+        // Final arguments must be sent immediately before their matching tool item.
+        const auto & previous = events.at(i - 1);
+        const auto & args = previous.at("data");
+        t.assert_true("arguments done before item done", previous.at("event") == "response.function_call_arguments.done");
+        t.assert_true("arguments event type", args.at("type") == "response.function_call_arguments.done");
+        t.assert_true("arguments event index", args.at("output_index") == index);
+        t.assert_true("arguments event ID", args.at("item_id") == item.at("id"));
+        t.assert_true("arguments event payload", args.at("arguments") == item.at("arguments"));
         // The event and terminal response must describe the same item at that index.
         t.assert_true("same final item", item == output.at(index));
         ++count;
     }
     // A successful response must not silently drop or duplicate a tool item.
     t.assert_equal("one done event per tool call", result.oaicompat_msg.tool_calls.size(), count);
+    t.assert_equal("one arguments event per tool call", count, finalized);
+}
+
+static void test_responses_tool_arguments_done_at_limit(testing & t) {
+    common_chat_parser_params params;
+    params.parser = build_chat_peg_parser([](common_chat_peg_builder & p) {
+        return p.tool(p.tool_open(p.literal("<call:") + p.tool_name(p.literal("weather")) + p.literal(">")) +
+                      p.tool_args(p.json()) + p.tool_close(p.literal("</call>"))) + p.content(p.rest());
+    });
+
+    for (const bool closed : {true, false}) {
+        t.test(closed ? "closed_call" : "open_call", [&](testing & t) {
+            server_task_result_cmpl_final result{};
+            result.stop = STOP_TYPE_TOKEN_LIMIT;
+            // Both payloads are valid JSON. Only one call has its closing marker.
+            const std::string input = std::string("<call:weather>{\"city\":\"Paris\"}") + (closed ? "</call>More" : "");
+            result.oaicompat_msg = common_chat_parse(common_chat_input(input), false, params);
+            if (!t.assert_equal("parsed one call", size_t(1), result.oaicompat_msg.tool_calls.size())) {
+                return;
+            }
+            auto & call = result.oaicompat_msg.tool_calls.front();
+            call.id = "weather_id";
+            t.assert_true("same valid arguments", call.arguments == "{\"city\":\"Paris\"}");
+
+            const json response = result.to_json_oaicompat_resp();
+            const json events = result.to_json_oaicompat_resp_stream();
+            const std::string status = closed ? "completed" : "incomplete";
+            t.assert_true("response is incomplete in either case", response.at("status") == "incomplete");
+            t.assert_true("JSON call status", response.at("output").back().at("status") == status);
+            t.assert_true("terminal event", events.back().at("event") == "response.incomplete");
+            const auto & streamed = events.back().at("data").at("response");
+            t.assert_true("SSE call status", streamed.at("output").back().at("status") == status);
+
+            size_t count = 0;
+            for (const auto & event : events) {
+                if (event.at("event") == "response.function_call_arguments.done") {
+                    ++count;
+                }
+            }
+            t.assert_equal("only closed calls finalize arguments", size_t(closed), count);
+        });
+    }
 }
 
 int main(int argc, char ** argv) {
@@ -1009,6 +1066,7 @@ int main(int argc, char ** argv) {
     t.test("speech_convert",              test_speech_convert);
     t.test("pcm_f32_to_s16",              test_pcm_f32_to_s16);
     t.test("responses_tool_output_items", test_responses_tool_output_items);
+    t.test("responses_tool_arguments_done_at_limit", test_responses_tool_arguments_done_at_limit);
 
     return t.summary();
 }

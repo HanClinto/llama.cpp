@@ -107,7 +107,7 @@ common_chat_params common_chat_params_init_k2_horizon(const common_chat_template
 
         auto tool_choice = p.choice();
         if (call_format == "json") {
-            tool_choice = p.standard_json_tools(CALL_START, CALL_END, inputs.tools, false, true);
+            tool_choice = p.tool(p.standard_json_tools(CALL_START, CALL_END, inputs.tools, false, true));
         } else {
             auto arg_close  = p.tool_arg_close(p.literal(ARG_VAL_END));
             auto arg_string = p.rule("xml-arg-string", p.ac(p.tool_arg_string_value(p.until(ARG_VAL_END)) + arg_close, ARG_VAL_END));
