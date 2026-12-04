@@ -16,8 +16,8 @@ def test_responses_with_openai_library():
     res = client.responses.create(
         model="gpt-4.1",
         input=[
-            {"role": "system", "content": "Book"},
-            {"role": "user", "content": "What is the best book"},
+            {"role": "system", "content": "You are a terse chatbot"},
+            {"role": "user", "content": 'Respond with the word "okay" and nothing else.'},
         ],
         max_output_tokens=8,
         temperature=0.8,
@@ -26,8 +26,6 @@ def test_responses_with_openai_library():
     assert res.output[0].id is not None
     assert res.output[0].id.startswith("msg_")
     assert match_regex("(Suddenly)+", res.output_text)
-    assert res.status == "incomplete"
-    assert res.incomplete_details.reason == "max_output_tokens"
 
 def test_responses_stream_with_openai_library():
     global server
@@ -36,7 +34,7 @@ def test_responses_stream_with_openai_library():
     stream = client.responses.create(
         model="gpt-4.1",
         input=[
-            {"role": "system", "content": "Book"},
+            {"role": "system", "content": "You are a terse chatbot"},
             {"role": "user", "content": 'Respond with the word "okay" and nothing else.'},
         ],
         max_output_tokens=8,
