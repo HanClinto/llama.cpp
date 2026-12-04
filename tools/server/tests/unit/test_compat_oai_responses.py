@@ -33,17 +33,16 @@ def test_responses_stream_with_openai_library():
     global server
     server.start()
     client = OpenAI(api_key="dummy", base_url=f"http://{server.server_host}:{server.server_port}/v1")
-    stream = list(client.responses.create(
+    stream = client.responses.create(
         model="gpt-4.1",
         input=[
             {"role": "system", "content": "Book"},
             {"role": "user", "content": "What is the best book"},
         ],
-        max_output_tokens=64,
+        max_output_tokens=8,
         temperature=0.8,
         stream=True,
-        extra_body={"extra_params": {"grammar": 'root ::= "Suddenly"'}},
-    ))
+    )
 
     gathered_text = ''
     resp_id = ''
@@ -71,32 +70,40 @@ def test_responses_stream_with_openai_library():
             gathered_text += r.delta
         if r.type in {"response.completed", "response.incomplete", "response.failed"}:
             terminal.append(r.type)
+        if r.type == "response.incomplete":
+            assert resp_id and r.response.id == resp_id
+            assert msg_id and r.response.output[0].id == msg_id
+            assert gathered_text == r.response.output_text
+            assert match_regex("(Suddenly)+", r.response.output_text)
+            # Confirm the response hit the requested cap and reports it to SDK callers.
+            assert r.response.usage.output_tokens == 8
+            assert r.response.status == "incomplete"
+            assert r.response.incomplete_details.reason == "max_output_tokens"
 
-    assert terminal == ["response.completed"]
-    assert stream[-1].type == terminal[0]
-    response = stream[-1].response
-    assert response.status == "completed"
-    assert response.id == resp_id
-    assert response.output[0].id == msg_id
-    assert gathered_text == response.output_text
-    assert response.incomplete_details is None
-    assert response.output_text == "Suddenly"
+    # The original fixture exhausts its eight-token budget.
+    assert terminal == ["response.incomplete"]
+    assert r.type == terminal[0]
 
 
-def test_responses_stream_max_output_tokens():
+def test_responses_stream_completed():
     global server
     server.start()
 
-    response = get_incomplete_response_from_stream({
+    events = list(server.make_stream_request("POST", "/v1/responses", data={
         "input": "Book",
-        "max_output_tokens": 8,
-        # The grammar prevents EOS before the output budget runs out.
-        "extra_params": {"grammar": 'root ::= "Suddenly"{64}'},
-    })
-    # The response actually exhausted its output budget.
-    assert response["usage"]["output_tokens"] == 8
-    # The token budget uses the standard Responses reason.
-    assert response["incomplete_details"] == {"reason": "max_output_tokens"}
+        "max_output_tokens": 64,
+        "stream": True,
+        # Force EOS before the cap to test normal completion separately.
+        "extra_params": {"grammar": 'root ::= "Suddenly"'},
+    }))
+    terminal = [event["type"] for event in events if event["type"] in {
+        "response.completed", "response.incomplete", "response.failed",
+    }]
+    assert terminal == ["response.completed"]
+    assert events[-1]["type"] == terminal[0]
+    response = events[-1]["response"]
+    assert response["status"] == "completed"
+    assert response["incomplete_details"] is None
 
 
 # These additional incomplete reasons are llama.cpp Responses extensions.

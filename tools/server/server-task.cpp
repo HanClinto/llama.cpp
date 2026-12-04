@@ -240,6 +240,7 @@ json result_prompt_progress::to_json() const {
     };
 }
 
+// Preserve the documented /completion stop_type values. Responses maps the detailed causes separately.
 static inline std::string stop_type_to_str(stop_type type) {
     switch (type) {
         case STOP_TYPE_EOS:               return "eos";
