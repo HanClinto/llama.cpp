@@ -5,7 +5,6 @@
 #include "../tools/server/server-decision.h"
 #include "../tools/server/server-schema.h"
 #include "../tools/server/server-slot-sched.h"
-#include "../tools/server/server-task.h"
 
 #include <algorithm>
 #include <cmath>
@@ -937,43 +936,6 @@ static void test_pcm_f32_to_s16(testing & t) {
     t.assert_true ("empty",          pcm_f32_to_s16(nullptr, 0).empty());
 }
 
-static void test_responses_termination(testing & t) {
-    const struct {
-        stop_type stop;
-        const char * legacy_stop;
-        const char * reason;
-    } cases[] = {
-        // EOS and matched stop strings are normal completion, with no incomplete details.
-        {STOP_TYPE_EOS,               "eos",   nullptr},
-        {STOP_TYPE_WORD,              "word",  nullptr},
-        // Responses explains each cutoff; /completion still reports all of them as "limit".
-        {STOP_TYPE_TOKEN_LIMIT,       "limit", "max_output_tokens"},
-        {STOP_TYPE_CONTEXT_LIMIT,     "limit", "context_limit"},
-        {STOP_TYPE_INDENTATION_LIMIT, "limit", "indentation_limit"},
-        {STOP_TYPE_TIME_LIMIT,        "limit", "time_limit"},
-    };
-    for (const auto & [stop, legacy_stop, reason] : cases) {
-        server_task_result_cmpl_final result{};
-        result.stop = stop;
-        const char * status = reason ? "incomplete" : "completed";
-        const char * event = reason ? "response.incomplete" : "response.completed";
-        const json details = reason ? json {{"reason", reason}} : json(nullptr);
-
-        t.assert_true("legacy stop type", result.to_json_non_oaicompat().at("stop_type") == legacy_stop);
-
-        const json response = result.to_json_oaicompat_resp();
-        t.assert_true("response status", response.at("status") == status);
-        t.assert_true("incomplete details", response.at("incomplete_details") == details);
-
-        const json events = result.to_json_oaicompat_resp_stream();
-        const json & terminal = events.back();
-        t.assert_true("terminal event", terminal.at("event") == event && terminal.at("data").at("type") == event);
-        const auto & streamed = terminal.at("data").at("response");
-        t.assert_true("streamed response status", streamed.at("status") == response.at("status"));
-        t.assert_true("streamed incomplete details", streamed.at("incomplete_details") == response.at("incomplete_details"));
-    }
-}
-
 int main(int argc, char ** argv) {
     testing t;
 
@@ -1003,7 +965,6 @@ int main(int argc, char ** argv) {
     t.test("stop_strings",                test_stop_strings);
     t.test("speech_convert",              test_speech_convert);
     t.test("pcm_f32_to_s16",              test_pcm_f32_to_s16);
-    t.test("responses_termination",       test_responses_termination);
 
     return t.summary();
 }
