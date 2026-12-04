@@ -986,24 +986,24 @@ int main(int argc, char ** argv) {
         t.set_filter(argv[1]);
     }
 
-    t.test("server_tokens", test_server_tokens);
-    t.test("utf8",          test_utf8);
-    t.test("sse",           test_sse);
-    t.test("json_helpers",  test_json_helpers);
-    t.test("lora_helpers",  test_lora_helpers);
-    t.test("server_prompt_reuse", test_server_prompt_reuse);
-    t.test("server_pipe",   test_server_pipe);
-    t.test("decision_escape", test_decision_escape);
-    t.test("rerank_template", test_rerank_template);
-    t.test("decision_class_scores", test_decision_class_scores);
+    t.test("server_tokens",               test_server_tokens);
+    t.test("utf8",                        test_utf8);
+    t.test("sse",                         test_sse);
+    t.test("json_helpers",                test_json_helpers);
+    t.test("lora_helpers",                test_lora_helpers);
+    t.test("server_prompt_reuse",         test_server_prompt_reuse);
+    t.test("server_pipe",                 test_server_pipe);
+    t.test("decision_escape",             test_decision_escape);
+    t.test("rerank_template",             test_rerank_template);
+    t.test("decision_class_scores",       test_decision_class_scores);
     t.test("decision_ocr_jev_validation", test_decision_ocr_jev_validation);
-    t.test("decision_depth",  test_decision_depth);
-    t.test("glob_match",      test_glob_match);
-    t.test("dry_sequence_breakers", test_dry_sequence_breakers);
-    t.test("stop_strings",    test_stop_strings);
-    t.test("speech_convert",  test_speech_convert);
-    t.test("pcm_f32_to_s16",  test_pcm_f32_to_s16);
-    t.test("responses_termination", test_responses_termination);
+    t.test("decision_depth",              test_decision_depth);
+    t.test("glob_match",                  test_glob_match);
+    t.test("dry_sequence_breakers",       test_dry_sequence_breakers);
+    t.test("stop_strings",                test_stop_strings);
+    t.test("speech_convert",              test_speech_convert);
+    t.test("pcm_f32_to_s16",              test_pcm_f32_to_s16);
+    t.test("responses_termination",       test_responses_termination);
 
     return t.summary();
 }
