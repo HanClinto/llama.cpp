@@ -165,6 +165,15 @@ if (NOT WIN32)
     )
 endif()
 
+llama_build(bench-grammar.cpp LINK llama)
+add_test(NAME test-bench-grammar
+    COMMAND ${CMAKE_COMMAND}
+        -DBENCH=$<TARGET_FILE:bench-grammar>
+        -DVOCAB=${PROJECT_SOURCE_DIR}/models/ggml-vocab-llama-bpe.gguf
+        -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/bench-grammar-test
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/bench-grammar-test.cmake)
+set_tests_properties(test-bench-grammar PROPERTIES LABELS behavior)
+
 if (LLAMA_LLGUIDANCE)
     llama_build_and_test(test-grammar-llguidance.cpp  LABEL "main behavior"  ARGS ${PROJECT_SOURCE_DIR}/models/ggml-vocab-llama-bpe.gguf)
 endif ()

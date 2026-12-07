@@ -1,0 +1,43 @@
+# Benchmarking grammar sampling
+
+`bench-grammar` replays a fixed text trace against a GBNF grammar using the public sampler API. It loads only the vocabulary, not model weights, and does not run inference. Unlike `test-gbnf-validator`, it measures the token sampler rather than just advancing the grammar over characters.
+
+## Run a replay
+
+Build with `LLAMA_BUILD_TESTS=ON` in Release mode. Commands below use a single-config build and run from the repository root:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=ON
+cmake --build build --target bench-grammar
+
+vocab=models/ggml-vocab-llama-bpe.gguf
+printf '1. Nf3 Nf6\n' > chess-replay.txt
+build/bin/bench-grammar "$vocab" grammars/chess.gbnf chess-replay.txt one 11 > chess-one.csv
+build/bin/bench-grammar "$vocab" grammars/chess.gbnf chess-replay.txt full 11 > chess-full.csv
+```
+
+- **One candidate (`one`):** Check the replay token. This isolates the grammar check on the happy path, when the first sampled token is already valid.
+- **Full vocabulary (`full`):** Mask invalid tokens across the entire vocabulary, then accept the same replay token. This isolates the grammar work of the fallback. It does not measure the failed first draw, the second draw, or how often the fallback occurs.
+
+The CSV has one row per repetition. `init_us` measures sampler creation. `apply_us_per_token` measures candidate checks or mask construction, and `accept_us_per_token` measures state advancement. Vocabulary loading, tokenization, candidate reset, file writes, and inference are outside those timers. The grammar starts at `root`. The replay uses ordinary text tokenization without adding or parsing special tokens, and does not append EOS or require the final prefix to be a complete match. Use `--max-tokens N` to replay a shorter prefix.
+
+## Compare revisions
+
+Use the same build configuration, CPU, vocabulary GGUF, grammar, and replay text on both revisions. Run short, interleaved process blocks, discard the first row per process, and report before/after medians separately for `one` and `full`. To report total grammar time, sum each row's apply and accept times before taking medians. Keep the raw CSV. Do not compare full-mask costs across different vocabularies as though the candidate arrays were the same.
+
+Before timing changes to the sampler, run both builds with `full 1 --mask FILE` and compare the files byte-for-byte. Each row is `step: allowed_token_ids` **before** accepting the replay token at that step. Use a new output path for each run; existing files are never overwritten. Only compare masks from successful runs. Run timing comparisons without `--mask` to avoid I/O between measured steps. The CTest `test-bench-grammar` verifies behavior, not a performance threshold.
+
+## Lazy tool-call grammars
+
+Pass `--trigger REGEX` to use the same lazy grammar sampler as generation. For example:
+
+```sh
+printf '%s\n' 'root ::= "<tool_call>\n" [ab]' > tool-replay.gbnf
+printf 'I can look that up.\n<tool_call>\na' > tool-replay.txt
+build/bin/bench-grammar "$vocab" tool-replay.gbnf tool-replay.txt full 1 \
+    --trigger '<tool_call>' --mask tool.mask
+```
+
+Before the trigger, the mask leaves the vocabulary untouched. In this example the last row restricts the next token to `a` or `b`. Check the mask when setting up a lazy trace: a trigger that never fires still allows replay to succeed. `accept` includes checking for the trigger and replaying the buffered text when it fires, but the tool suppresses debug log output. It takes one text trigger pattern; it does not construct a grammar from a tool schema or exercise a chat template.
+
+Use a separate end-to-end server benchmark for `/v1/responses` or `/v1/messages`. Those routes also include request conversion, template and grammar construction, model inference, and response parsing/streaming. This tool isolates the sampler after those layers have supplied the grammar and trace.
