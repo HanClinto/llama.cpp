@@ -1,0 +1,4 @@
+I can look that up.
+<tool_call>
+{"name":"mcp__photoshop__layers_get_properties","arguments":{"query":"quarterly"}}
+</tool_call>
