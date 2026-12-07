@@ -11,15 +11,29 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=ON
 cmake --build build --target bench-grammar
 
 vocab=models/ggml-vocab-llama-bpe.gguf
-printf '1. Nf3 Nf6\n' > chess-replay.txt
-build/bin/bench-grammar "$vocab" grammars/chess.gbnf chess-replay.txt one 11 > chess-one.csv
-build/bin/bench-grammar "$vocab" grammars/chess.gbnf chess-replay.txt full 11 > chess-full.csv
+fixtures=tests/fixtures/grammar
+build/bin/bench-grammar "$vocab" grammars/chess.gbnf "$fixtures/chess.txt" one 11 > chess-one.csv
+build/bin/bench-grammar "$vocab" grammars/chess.gbnf "$fixtures/chess.txt" full 11 > chess-full.csv
 ```
 
 - **One candidate (`one`):** Check the replay token. This isolates the grammar check on the happy path, when the first sampled token is already valid.
 - **Full vocabulary (`full`):** Mask invalid tokens across the entire vocabulary, then accept the same replay token. This isolates the grammar work of the fallback. It does not measure the failed first draw, the second draw, or how often the fallback occurs.
 
 The CSV has one row per repetition. `init_us` measures sampler creation. `apply_us_per_token` measures candidate checks or mask construction, and `accept_us_per_token` measures state advancement. Vocabulary loading, tokenization, candidate reset, file writes, and inference are outside those timers. The grammar starts at `root`. The replay uses ordinary text tokenization without adding or parsing special tokens, and does not append EOS or require the final prefix to be a complete match. Use `--max-tokens N` to replay a shorter prefix.
+
+## Standard workloads
+
+These inputs are in the repository and work with the in-tree vocabulary. Run both `one` and `full`; the same grammar can stress very different work in each mode.
+
+| Workload | Grammar and replay input | What it stresses |
+| --- | --- | --- |
+| Chess | [Grammar](../../grammars/chess.gbnf), [trace](../../tests/fixtures/grammar/chess.txt) | Short, cheap control. Makes overhead visible when there is little grammar work to save. The grammar checks notation, not board legality. |
+| Big Stacks | [Grammar](../../tests/fixtures/grammar/big-stacks-100.gbnf), [trace](../../tests/fixtures/grammar/big-stacks.txt) | Alternatives like `a`, `aa`, and `aaa` match the same prefix. The trace keeps many branches viable and stresses stack expansion and merging. |
+| PostgreSQL SELECT | [Grammar](../../grammars/postgresql-select.gbnf), [trace](../../tests/fixtures/grammar/postgresql-select.sql) | Realistic nested syntax with joins, subqueries, and PostgreSQL-specific constructs. Many alternatives expect different input, so it stresses discarding branches that do not match. |
+| SQLite SELECT | [Grammar](../../grammars/sqlite-select.gbnf), [trace](../../tests/fixtures/grammar/sqlite-select.sql) | A second SQL dialect with its own expression and compound-query rules. Checks whether changes generalize beyond the PostgreSQL workload. |
+| 128 lazy tools | [Grammar](../../tests/fixtures/grammar/lazy-tools-128.gbnf), [trace](../../tests/fixtures/grammar/lazy-tools-128.txt) | Starts unconstrained, branches across a synthetic catalog when the name is selected, then narrows for arguments. Requires `--trigger '<tool_call>'`. |
+
+The Big Stacks and SQL inputs are from the [fixtures used in #26885](https://gist.github.com/HanClinto/b853571136fd42f8e2bde4c99c831f5d/5d2cd6afbca36b4fdcc9d57318e6ac2e115047d7). The SQL traces test what the grammars accept, not what a database would accept. No database is needed or queried. For a shorter Big Stacks or SQL full-mask run, use `--max-tokens 48` on both revisions. Token boundaries and vocabulary sizes differ across GGUFs, so keep the vocabulary fixed when comparing results.
 
 ## Compare revisions
 
@@ -29,15 +43,13 @@ Before timing changes to the sampler, run both builds with `full 1 --mask FILE` 
 
 ## Lazy tool-call grammars
 
-Pass `--trigger REGEX` to use the same lazy grammar sampler as generation. For example:
+Pass `--trigger REGEX` to use the same lazy grammar sampler as generation. The checked-in fixture replays a `files_search` call from 128 synthetic names:
 
 ```sh
-printf '%s\n' 'root ::= "<tool_call>\n" [ab]' > tool-replay.gbnf
-printf 'I can look that up.\n<tool_call>\na' > tool-replay.txt
-build/bin/bench-grammar "$vocab" tool-replay.gbnf tool-replay.txt full 1 \
+build/bin/bench-grammar "$vocab" "$fixtures/lazy-tools-128.gbnf" "$fixtures/lazy-tools-128.txt" full 1 \
     --trigger '<tool_call>' --mask tool.mask
 ```
 
-Before the trigger, the mask leaves the vocabulary untouched. In this example the last row restricts the next token to `a` or `b`. Check the mask when setting up a lazy trace: a trigger that never fires still allows replay to succeed. `accept` includes checking for the trigger and replaying the buffered text when it fires, but the tool suppresses debug log output. It takes one text trigger pattern; it does not construct a grammar from a tool schema or exercise a chat template.
+Before the trigger, the mask leaves the vocabulary untouched. After the trigger, the mask should shrink as the replay enters the tool-call grammar. Check this when setting up a lazy trace: a trigger that never fires still allows replay to succeed. `accept` includes checking for the trigger and replaying the buffered text when it fires, but the tool suppresses debug log output. It takes one text trigger pattern; it does not construct a grammar from a tool schema or exercise a chat template.
 
 Use a separate end-to-end server benchmark for `/v1/responses` or `/v1/messages`. Those routes also include request conversion, template and grammar construction, model inference, and response parsing/streaming. This tool isolates the sampler after those layers have supplied the grammar and trace.

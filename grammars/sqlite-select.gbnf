@@ -1,0 +1,130 @@
+# SQLite SELECT grammar for llama.cpp GBNF.
+#
+# Supported subset:
+# - SELECT and VALUES queries, including compound queries
+# - WITH and WITH RECURSIVE common table expressions
+# - table, subquery, and table-valued-function sources
+# - joins, WHERE, GROUP BY, HAVING, WINDOW, ORDER BY, and LIMIT
+# - literals, parameters, function calls, CASE, CAST, EXISTS, scalar subqueries,
+#   arithmetic, concatenation, comparisons, BETWEEN, IN, LIKE, and NULL tests
+#
+# Keywords are uppercase. Identifiers may be bare or double quoted.
+
+root ::= ws select-stmt (ws ";" ws select-stmt)* ws ";"? ws
+
+select-stmt ::= with-clause? select-compound order-by-clause? limit-clause?
+
+with-clause ::= "WITH" ws1 ("RECURSIVE" ws1)? common-table-expression (ws "," ws common-table-expression)* ws1
+common-table-expression ::= identifier column-name-list? ws1 "AS" ws1 materialized-option? "(" ws select-stmt ws ")"
+column-name-list ::= ws "(" ws identifier (ws "," ws identifier)* ws ")"
+materialized-option ::= ("NOT" ws1)? "MATERIALIZED" ws1
+
+select-compound ::= select-core (ws1 compound-operator ws1 select-core)*
+compound-operator ::= "UNION" (ws1 "ALL")? | "INTERSECT" | "EXCEPT"
+
+select-core ::= select-query | values-query
+select-query ::= "SELECT" ws1 select-modifier? result-column (ws "," ws result-column)* from-clause? where-clause? group-by-clause? window-clause?
+select-modifier ::= ("DISTINCT" | "ALL") ws1
+values-query ::= "VALUES" ws1 value-row (ws "," ws value-row)*
+value-row ::= "(" ws expression (ws "," ws expression)* ws ")"
+
+result-column ::= "*" | qualified-star | expression column-alias?
+qualified-star ::= qualified-name ws "." ws "*"
+column-alias ::= ws1 ("AS" ws1)? identifier
+
+from-clause ::= ws1 "FROM" ws1 join-clause (ws "," ws join-clause)*
+join-clause ::= table-source (ws1 join-operator ws1 table-source join-constraint?)*
+join-operator ::= "JOIN" | "INNER" ws1 "JOIN" | "CROSS" ws1 "JOIN" | "LEFT" (ws1 "OUTER")? ws1 "JOIN" | "RIGHT" (ws1 "OUTER")? ws1 "JOIN" | "FULL" (ws1 "OUTER")? ws1 "JOIN" | "NATURAL" ws1 join-operator
+join-constraint ::= ws1 "ON" ws1 expression | ws1 "USING" ws "(" ws identifier (ws "," ws identifier)* ws ")"
+
+table-source ::= table-primary table-alias? indexed-option?
+table-primary ::= qualified-name | qualified-name ws "(" ws expression-list? ws ")" | "(" ws (select-stmt | table-primary) ws ")"
+table-alias ::= ws1 ("AS" ws1)? identifier column-name-list?
+indexed-option ::= ws1 "INDEXED" ws1 "BY" ws1 identifier | ws1 "NOT" ws1 "INDEXED"
+
+where-clause ::= ws1 "WHERE" ws1 expression
+group-by-clause ::= ws1 "GROUP" ws1 "BY" ws1 expression (ws "," ws expression)* (ws1 "HAVING" ws1 expression)?
+window-clause ::= ws1 "WINDOW" ws1 named-window (ws "," ws named-window)*
+named-window ::= identifier ws1 "AS" ws window-definition
+
+order-by-clause ::= ws1 "ORDER" ws1 "BY" ws1 ordering-term (ws "," ws ordering-term)*
+ordering-term ::= expression (ws1 "COLLATE" ws1 identifier)? (ws1 ("ASC" | "DESC"))? (ws1 "NULLS" ws1 ("FIRST" | "LAST"))?
+
+limit-clause ::= ws1 "LIMIT" ws1 expression ((ws "," ws expression) | (ws1 "OFFSET" ws1 expression))?
+
+expression-list ::= expression (ws "," ws expression)*
+expression ::= or-expression
+or-expression ::= and-expression (ws1 "OR" ws1 and-expression)*
+and-expression ::= not-expression (ws1 "AND" ws1 not-expression)*
+not-expression ::= ("NOT" ws1)* comparison-expression
+comparison-expression ::= concatenation-expression comparison-tail*
+comparison-tail ::= (
+            ws comparison-operator ws concatenation-expression
+        | ws1 null-test
+        | ws1 distinct-test ws1 concatenation-expression
+        | ws1 like-test ws1 concatenation-expression (ws1 "ESCAPE" ws1 concatenation-expression)?
+        | ws1 between-test ws1 concatenation-expression ws1 "AND" ws1 concatenation-expression
+        | ws1 in-test ws in-rhs
+)
+comparison-operator ::= "=" | "==" | "!=" | "<>" | "<=" | ">=" | "<" | ">"
+null-test ::= "ISNULL" | "NOTNULL" | "NOT" ws1 "NULL" | "IS" ws1 "NULL" | "IS" ws1 "NOT" ws1 "NULL"
+distinct-test ::= "IS" ws1 "DISTINCT" ws1 "FROM" | "IS" ws1 "NOT" ws1 "DISTINCT" ws1 "FROM"
+like-test ::= "LIKE" | "GLOB" | "REGEXP" | "MATCH" | "NOT" ws1 ("LIKE" | "GLOB" | "REGEXP" | "MATCH")
+between-test ::= "BETWEEN" | "NOT" ws1 "BETWEEN"
+in-test ::= "IN" | "NOT" ws1 "IN"
+in-rhs ::= "(" ws (select-stmt | expression-list)? ws ")" | qualified-name
+
+concatenation-expression ::= additive-expression (ws ("||" | "->" | "->>") ws additive-expression)*
+additive-expression ::= multiplicative-expression (ws ("+" | "-") ws multiplicative-expression)*
+multiplicative-expression ::= unary-expression (ws ("*" | "/" | "%") ws unary-expression)*
+unary-expression ::= (("+" | "-" | "~") ws)* postfix-expression
+postfix-expression ::= primary-expression (ws1 "COLLATE" ws1 identifier)*
+
+primary-expression ::= (
+            literal-value
+        | bind-parameter
+        | function-call
+        | qualified-name
+        | "(" ws (select-stmt | expression) ws ")"
+        | cast-expression
+        | case-expression
+        | exists-expression
+)
+
+function-call ::= qualified-name ws "(" ws function-arguments? ws ")" filter-clause? over-clause?
+function-arguments ::= "*" | ("DISTINCT" ws1)? expression-list (ws1 "ORDER" ws1 "BY" ws1 ordering-term (ws "," ws ordering-term)*)?
+filter-clause ::= ws1 "FILTER" ws "(" ws "WHERE" ws1 expression ws ")"
+over-clause ::= ws1 "OVER" ws1 (identifier | window-definition)
+
+cast-expression ::= "CAST" ws "(" ws expression ws1 "AS" ws1 type-name ws ")"
+type-name ::= ("TEXT" | "NUMERIC" | "INTEGER" | "REAL" | "BLOB") (ws "(" ws digits (ws "," ws digits)? ws ")")?
+
+case-expression ::= "CASE" (ws1 expression)? (ws1 "WHEN" ws1 expression ws1 "THEN" ws1 expression)+ (ws1 "ELSE" ws1 expression)? ws1 "END"
+exists-expression ::= ("NOT" ws1)? "EXISTS" ws "(" ws select-stmt ws ")"
+
+window-definition ::= "(" ws window-specification? ws ")"
+window-specification ::= partition-clause (ws1 window-order-clause)? (ws1 frame-clause)? | window-order-clause (ws1 frame-clause)? | frame-clause | identifier (ws1 partition-clause)? (ws1 window-order-clause)? (ws1 frame-clause)?
+partition-clause ::= "PARTITION" ws1 "BY" ws1 expression-list
+window-order-clause ::= "ORDER" ws1 "BY" ws1 ordering-term (ws "," ws ordering-term)*
+frame-clause ::= ("ROWS" | "RANGE" | "GROUPS") ws1 frame-extent frame-exclusion?
+frame-extent ::= frame-bound | "BETWEEN" ws1 frame-bound ws1 "AND" ws1 frame-bound
+frame-bound ::= "UNBOUNDED" ws1 ("PRECEDING" | "FOLLOWING") | "CURRENT" ws1 "ROW" | expression ws1 ("PRECEDING" | "FOLLOWING")
+frame-exclusion ::= ws1 "EXCLUDE" ws1 ("NO" ws1 "OTHERS" | "CURRENT" ws1 "ROW" | "GROUP" | "TIES")
+
+literal-value ::= numeric-literal | string-literal | blob-literal | "NULL" | "TRUE" | "FALSE" | "CURRENT_TIME" | "CURRENT_DATE" | "CURRENT_TIMESTAMP"
+numeric-literal ::= "0x" hexdigit+ | digits ("." digit*)? exponent? | "." digits exponent?
+exponent ::= [eE] [+-]? digits
+string-literal ::= "'" ([^'] | "''")* "'"
+blob-literal ::= [xX] "'" (hexdigit hexdigit)* "'"
+bind-parameter ::= "?" digit* | [:@] [A-Za-z_] [A-Za-z0-9_]* | "$" [A-Za-z_] [A-Za-z0-9_]* ("::" [A-Za-z_] [A-Za-z0-9_]*)* ("(" [^)]* ")")?
+
+qualified-name ::= identifier (ws "." ws identifier){0,2}
+identifier ::= bare-identifier | quoted-identifier
+bare-identifier ::= [A-Za-z_] [A-Za-z0-9_$]*
+quoted-identifier ::= "\"" ([^\"] | "\"\"")* "\""
+
+digits ::= digit+
+digit ::= [0-9]
+hexdigit ::= [0-9A-Fa-f]
+ws ::= [ \t\r\n]*
+ws1 ::= [ \t\r\n]+

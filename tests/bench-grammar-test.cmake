@@ -7,8 +7,10 @@ file(WRITE "${TEST_DIR}/lazy.gbnf" "root ::= \"<tool_call>\" \"\\r\"? \"\\n\" [a
 file(WRITE "${TEST_DIR}/lazy.txt" "I can look that up.\n<tool_call>\na")
 
 function(run_bench name grammar trace mode)
+    get_filename_component(grammar "${grammar}" ABSOLUTE BASE_DIR "${TEST_DIR}")
+    get_filename_component(trace "${trace}" ABSOLUTE BASE_DIR "${TEST_DIR}")
     execute_process(
-        COMMAND "${BENCH}" "${VOCAB}" "${TEST_DIR}/${grammar}" "${TEST_DIR}/${trace}" "${mode}" 1 ${ARGN}
+        COMMAND "${BENCH}" "${VOCAB}" "${grammar}" "${trace}" "${mode}" 1 ${ARGN}
         RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
     set(${name}_result "${result}" PARENT_SCOPE)
     set(${name}_output "${output}" PARENT_SCOPE)
@@ -71,3 +73,17 @@ run_bench(bad_grammar bad.gbnf valid.txt full --mask "${TEST_DIR}/bad-grammar.ma
 if(NOT bad_grammar_result STREQUAL "1" OR NOT bad_grammar_error MATCHES "failed to initialize grammar" OR EXISTS "${TEST_DIR}/bad-grammar.mask")
     message(FATAL_ERROR "Invalid grammar must fail without creating a mask: ${bad_grammar_result}\n${bad_grammar_error}")
 endif()
+
+# Check the shipped trace/grammar pairs, without gating on performance.
+set(fixtures "${CMAKE_CURRENT_LIST_DIR}/fixtures/grammar")
+set(examples "${CMAKE_CURRENT_LIST_DIR}/../grammars")
+run_bench(chess "${examples}/chess.gbnf" "${fixtures}/chess.txt" one)
+run_bench(big_stacks "${fixtures}/big-stacks-100.gbnf" "${fixtures}/big-stacks.txt" one)
+run_bench(postgres "${examples}/postgresql-select.gbnf" "${fixtures}/postgresql-select.sql" one)
+run_bench(sqlite "${examples}/sqlite-select.gbnf" "${fixtures}/sqlite-select.sql" one)
+run_bench(tools "${fixtures}/lazy-tools-128.gbnf" "${fixtures}/lazy-tools-128.txt" one --trigger "<tool_call>")
+foreach(fixture chess big_stacks postgres sqlite tools)
+    if(NOT ${fixture}_result STREQUAL "0" OR NOT ${fixture}_output MATCHES "\n0,[1-9][0-9]*,")
+        message(FATAL_ERROR "Benchmark fixture ${fixture} failed: ${${fixture}_result}\n${${fixture}_error}")
+    endif()
+endforeach()

@@ -4,6 +4,8 @@ GBNF (GGML BNF) is a format for defining [formal grammars](https://en.wikipedia.
 
 See [Benchmarking grammar sampling](../docs/development/grammar-bench.md) to measure grammar checks without model inference.
 
+For SQL generation, [`postgresql-select.gbnf`](postgresql-select.gbnf) and [`sqlite-select.gbnf`](sqlite-select.gbnf) target subsets of their dialects' SELECT and VALUES syntax with uppercase keywords. The [PostgreSQL](../tests/fixtures/grammar/postgresql-select.sql) and [SQLite](../tests/fixtures/grammar/sqlite-select.sql) benchmark traces exercise the grammars, not the databases. A grammar can accept text that the database rejects. Validate generated SQL separately before executing it.
+
 ## Background
 
 [Backus-Naur Form (BNF)](https://en.wikipedia.org/wiki/Backus%E2%80%93Naur_form) is a notation for describing the syntax of formal languages like programming languages, file formats, and protocols. GBNF is an extension of BNF that primarily adds a few modern regex-like features.
