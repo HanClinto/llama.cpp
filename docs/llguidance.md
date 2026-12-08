@@ -48,6 +48,21 @@ However, the user has to provide the distinction between lexemes and CFG symbols
 The [gbnf_to_lark.py script](https://github.com/guidance-ai/llguidance/blob/main/scripts/gbnf_to_lark.py) can often take care of this automatically.
 See [LLGuidance syntax docs](https://github.com/guidance-ai/llguidance/blob/main/docs/syntax.md#terminals-vs-rules) for more details.
 
+Conversion is not a guarantee that both samplers accept the same strings. A longer Lark lexeme can consume bytes that GBNF can also match across a shorter literal boundary. For example, this GBNF accepts both `abc` and `abd`:
+
+```gbnf
+root ::= "a" "b" "c" | "ab" "d"
+```
+
+The automatic conversion keeps `"ab"` as one lexeme. Once LLGuidance matches it, only `d` can follow, so `abc` is rejected. For this grammar, a hand-written Lark version that shares the prefix accepts both strings:
+
+```lark
+%llguidance {}
+start: "a" "b" ("c" | "d")
+```
+
+When switching an existing grammar to LLGuidance, replay expected outputs and check relevant next-token masks before relying on the conversion. Keep the native GBNF grammar if its exact behavior is required.
+
 ## Error Handling
 
 Errors are currently printed to `stderr`, and generation continues. Improved error handling may be added in the future.
