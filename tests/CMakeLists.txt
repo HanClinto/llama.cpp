@@ -173,6 +173,11 @@ add_test(NAME test-bench-grammar
         -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/bench-grammar-test
         -P ${CMAKE_CURRENT_SOURCE_DIR}/bench-grammar-test.cmake)
 set_tests_properties(test-bench-grammar PROPERTIES LABELS behavior)
+llama_test_cmd(python3
+    NAME test-grammar-bench-runner
+    LABEL "python behavior"
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    ARGS tests/test_grammar_bench_runner.py $<TARGET_FILE:bench-grammar>)
 
 if (LLAMA_LLGUIDANCE)
     llama_build_and_test(test-grammar-llguidance.cpp  LABEL "main behavior"  ARGS ${PROJECT_SOURCE_DIR}/models/ggml-vocab-llama-bpe.gguf)

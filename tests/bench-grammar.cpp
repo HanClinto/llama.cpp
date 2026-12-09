@@ -1,4 +1,3 @@
-#include "ggml-backend.h"
 #include "llama.h"
 
 #include <algorithm>
@@ -168,7 +167,7 @@ static void run(int argc, char ** argv) {
             llama_sampler_accept(sampler.get(), token);
             accept += elapsed_us(begin);
             if (mask) {
-                std::fprintf(mask.get(), "%zu:", step);
+                std::fprintf(mask.get(), "%zu %d:", step, token);
                 for (const auto & candidate : candidates) {
                     if (std::isfinite(candidate.logit)) {
                         std::fprintf(mask.get(), " %d", candidate.id);
@@ -203,8 +202,6 @@ int main(int argc, char ** argv) {
     }
 
     llama_log_set(bench_log, nullptr);
-    ggml_backend_load_all();
-    llama_backend_init();
     int status = 0;
     try {
         run(argc, argv);
@@ -212,6 +209,5 @@ int main(int argc, char ** argv) {
         std::cerr << "bench-grammar: " << error.what() << '\n';
         status = 1;
     }
-    llama_backend_free();
     return status;
 }
