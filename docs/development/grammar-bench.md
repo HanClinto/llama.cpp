@@ -16,7 +16,7 @@ python3 scripts/bench_grammar.py build/bin/bench-grammar \
     --before ../llama.cpp-base/build/bin/bench-grammar --out build-grammar-comparison
 ```
 
-For multi-config Windows builds, use `build/bin/Release/bench-grammar.exe`. The default run uses the in-tree vocabulary and all six workloads in both modes. It caps Big Stacks and both SQL traces at 48 tokens. Use `--only chess` for a quick check or repeat `--only` to select workloads. No package installs, model downloads, or GPU are needed for the CPU-only run.
+For multi-config Windows builds, use `build/bin/Release/bench-grammar.exe`. The default run uses the in-tree vocabulary and all four workloads in both modes. It caps Big Stacks and PostgreSQL at 48 tokens. Use `--only chess` for a quick check or repeat `--only` to select workloads. No packages, model downloads, or GPU are needed.
 
 Before timing, the runner validates each arm with a native full-mask replay. A/B requires identical consumed token IDs and ordered masks immediately before each consumed token. It does not check the final post-replay mask or whether generation could end there. Lazy traces must start unrestricted and reach a restricted mask. A mismatch stops the run. Do not change the inputs or rebuild either binary while the benchmark is running.
 
@@ -45,18 +45,16 @@ The CSV has one row per repetition. `init_us` measures sampler creation. `apply_
 
 ## Standard workloads
 
-These inputs are in the repository and work with the in-tree vocabulary. Run both `one` and `full`; the same grammar can stress very different work in each mode.
+These workloads work offline with the in-tree vocabulary. The runner generates the lazy tool grammar and trace in the output directory before replay; both arms reuse the same files.
 
 | Workload | Grammar and replay input | What it stresses |
 | --- | --- | --- |
 | Chess | [Grammar](../../grammars/chess.gbnf), [trace](../../tests/fixtures/grammar/chess.txt) | Short, cheap control. Makes overhead visible when there is little grammar work to save. The grammar checks notation, not board legality. |
 | Big Stacks | [Grammar](../../tests/fixtures/grammar/big-stacks-100.gbnf), [trace](../../tests/fixtures/grammar/big-stacks.txt) | Alternatives like `a`, `aa`, and `aaa` match the same prefix. The trace keeps many branches viable and stresses stack expansion and merging. |
-| PostgreSQL SELECT | [Grammar](../../grammars/postgresql-select.gbnf), [trace](../../tests/fixtures/grammar/postgresql-select.sql) | PostgreSQL-style GBNF stress fixture. The capped prefix starts with projection expressions and aliases. |
-| SQLite SELECT | [Grammar](../../grammars/sqlite-select.gbnf), [trace](../../tests/fixtures/grammar/sqlite-select.sql) | SQLite-style GBNF stress fixture. The capped prefix exercises a different set of expression alternatives. |
-| 128 lazy tools | [Grammar](../../tests/fixtures/grammar/lazy-tools-128.gbnf), [trace](../../tests/fixtures/grammar/lazy-tools-128.txt) | Starts unconstrained, branches across a synthetic catalog when the name is selected, then narrows for arguments. Requires `--trigger '<tool_call>'`. |
-| 512 MCP-style lazy tools | [Grammar](../../tests/fixtures/grammar/lazy-mcp-tools-512.gbnf), [trace](../../tests/fixtures/grammar/lazy-mcp-tools-512.txt) | All names share `mcp__`; names on the same server also share a server prefix and often a resource prefix. The replay chooses a layer tool from the 128-name Photoshop-like server. Requires `--trigger '<tool_call>'`. |
+| PostgreSQL SELECT | [Grammar](../../tests/fixtures/grammar/postgresql-select.gbnf), [trace](../../tests/fixtures/grammar/postgresql-select.sql) | PostgreSQL-style GBNF stress fixture. The capped prefix starts with projection expressions and aliases. |
+| 512 MCP-style lazy tools | Generated with `--only tools-512` | Goes from unconstrained text to a tool call with many shared name prefixes, then a small argument schema. No MCP servers are used. |
 
-The Big Stacks and SQL inputs are from the [fixtures used in #26885](https://gist.github.com/HanClinto/b853571136fd42f8e2bde4c99c831f5d/5d2cd6afbca36b4fdcc9d57318e6ac2e115047d7). The SQL fixtures test replay through GBNF, not full dialect syntax, schema validity, or execution safety. No database is needed or queried. For a shorter Big Stacks or SQL full-mask run, use `--max-tokens 48` on both revisions. Token boundaries and vocabulary sizes differ across GGUFs, so keep the vocabulary fixed when comparing results.
+The Big Stacks and SQL inputs are from the [fixtures used in #26885](https://gist.github.com/HanClinto/b853571136fd42f8e2bde4c99c831f5d/5d2cd6afbca36b4fdcc9d57318e6ac2e115047d7). The SQL fixture tests GBNF replay, not full dialect syntax, schema validity, or execution safety. No database is queried. Token boundaries and vocabulary sizes differ across GGUFs, so keep the vocabulary fixed when comparing results.
 
 ## Compare revisions
 
@@ -68,15 +66,6 @@ CTest registers `test-bench-grammar` and `test-grammar-bench-runner`. Neither us
 
 ## Lazy tool-call grammars
 
-Pass `--trigger REGEX` to use the same lazy grammar sampler as generation. The 128-tool fixture replays `files_search`. The larger fixture replays `mcp__photoshop__layers_get_properties` from 512 synthetic names across eight servers:
-
-```sh
-build/bin/bench-grammar "$vocab" "$fixtures/lazy-mcp-tools-512.gbnf" "$fixtures/lazy-mcp-tools-512.txt" full 1 \
-    --trigger '<tool_call>' --mask tool.mask
-```
-
-Before the trigger, the mask leaves the vocabulary untouched. After the trigger, the mask should shrink as the replay enters the tool-call grammar. Check this when setting up a lazy trace: a trigger that never fires still allows replay to succeed. `accept` includes checking for the trigger and replaying the buffered text when it fires, but the tool suppresses debug log output. It takes one text trigger pattern; it does not construct a grammar from a tool schema or exercise a chat template.
-
-The larger fixture uses [Claude Code's `mcp__<server>__<tool>` naming style](https://code.claude.com/docs/en/mcp) but does not use real server inventories. Shared prefixes can be factored before the grammar branches, so 512 catalog entries do not imply 512 live stacks at every name token. Both fixtures use the same small argument schema so they stress name selection rather than schema complexity. The [fixture generator](../../tests/fixtures/grammar/generate-lazy-mcp.py) is only needed to regenerate the checked-in inputs; replaying them directly with `bench-grammar` needs neither Python nor MCP servers.
+The tool fixture replays `mcp__photoshop__layers_get_properties` from 512 synthetic names across eight servers. The runner saves `lazy-mcp-tools-512.gbnf` and `lazy-mcp-tools-512.txt` in `--out`; for direct replay, pass those paths and `--trigger '<tool_call>'` to `bench-grammar`. `accept` includes checking for the trigger and replaying buffered text when it fires. It does not build a grammar from real tool schemas or exercise a chat template.
 
 Use a separate end-to-end server benchmark for `/v1/responses` or `/v1/messages`. Those routes also include request conversion, template and grammar construction, model inference, and response parsing/streaming. This tool isolates the sampler after those layers have supplied the grammar and trace.

@@ -55,6 +55,19 @@ class RunnerTest(unittest.TestCase):
             with (out / 'raw/chess-one-after-0.csv').open(newline='', encoding='utf-8') as file:
                 self.assertEqual([r['rep'] for r in csv.DictReader(file)], ['0', '1'])
 
+    def test_generated_lazy_catalog(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / 'results'
+            cmd = [sys.executable, RUNNER, self.bench, '--only', 'tools-512', '--blocks', '2', '-r', '1', '--out', out]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            grammar = (out / 'lazy-mcp-tools-512.gbnf').read_text(encoding='ascii')
+            names = [line.split('"')[1] for line in grammar.splitlines() if line.startswith('tool-')]
+            self.assertEqual(len(names), 512)
+            self.assertEqual(len(set(names)), 512)
+            self.assertTrue(all(name.startswith('mcp__') for name in names), 'all 512 names must share the mcp__ prefix')
+            self.assertIn('| tools-512 | full |', result.stdout)
+
     def test_rejects_different_consumed_ids_or_masks(self):
         compare = runpy.run_path(str(RUNNER))['compare_masks']
         with tempfile.TemporaryDirectory() as directory:

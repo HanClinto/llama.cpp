@@ -22,10 +22,7 @@ indent_style = tab
 insert_final_newline = unset
 
 # Preserve the original benchmark inputs byte-for-byte.
-[grammars/{postgresql,sqlite}-select.gbnf]
-insert_final_newline = unset
-
-[tests/fixtures/grammar/{big-stacks-100.gbnf,big-stacks.txt,lazy-tools-128.txt,lazy-mcp-tools-512.txt,postgresql-select.sql,sqlite-select.sql}]
+[tests/fixtures/grammar/{big-stacks-100.gbnf,big-stacks.txt,postgresql-select.gbnf,postgresql-select.sql}]
 insert_final_newline = unset
 
 [tools/server/deps_*]

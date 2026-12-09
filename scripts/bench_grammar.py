@@ -18,13 +18,40 @@ FIXTURES = ROOT / 'tests/fixtures/grammar'
 WORKLOADS = {
     'chess': ('grammars/chess.gbnf', 'chess.txt', ()),
     'big-stacks': ('tests/fixtures/grammar/big-stacks-100.gbnf', 'big-stacks.txt', ('--max-tokens', '48')),
-    'postgres': ('grammars/postgresql-select.gbnf', 'postgresql-select.sql', ('--max-tokens', '48')),
-    'sqlite': ('grammars/sqlite-select.gbnf', 'sqlite-select.sql', ('--max-tokens', '48')),
-    'tools-128': ('tests/fixtures/grammar/lazy-tools-128.gbnf', 'lazy-tools-128.txt', ('--trigger', '<tool_call>')),
-    'tools-512': ('tests/fixtures/grammar/lazy-mcp-tools-512.gbnf', 'lazy-mcp-tools-512.txt', ('--trigger', '<tool_call>')),
+    'postgres': ('tests/fixtures/grammar/postgresql-select.gbnf', 'postgresql-select.sql', ('--max-tokens', '48')),
+    'tools-512': (None, None, ('--trigger', '<tool_call>')),
 }
 TIMERS = ('init_us', 'apply_us_per_token', 'accept_us_per_token')
 METRICS = ('cold_init_us', *TIMERS, 'total_us_per_token')
+
+
+def write_mcp_fixture(out: Path) -> tuple[Path, Path]:
+    # Synthetic inventories with shared server, resource, and action prefixes.
+    servers = {
+        'photoshop': 'adjustments artboards brushes channels colors document exports filters fonts history layers masks paths selections smart_objects text',
+        'github': 'actions branches commits issues labels milestones pull_requests releases repositories reviews',
+        'filesystem': 'archives directories files links metadata mounts permissions workspaces',
+        'gdrive': 'comments documents drives files folders permissions revisions shares',
+        'browser': 'downloads forms history pages tabs windows',
+        'slack': 'channels messages reactions reminders threads users',
+        'postgres': 'columns indexes queries schemas tables views',
+        'jira': 'boards issues projects sprints',
+    }
+    actions = 'create delete get_properties get_property list search update_properties update_property'.split()
+    names = [f'mcp__{server}__{resource}_{action}' for server, resources in servers.items()
+             for resource in resources.split() for action in actions]
+    rules = [f'tool-{i}' for i in range(len(names))]
+    start, arguments, end = '<tool_call>\n{"name":"', '","arguments":', '}\n</tool_call>'
+    chunks = [' | '.join(rules[i:i + 8]) for i in range(0, len(rules), 8)]
+    rows = [f'root ::= {json.dumps(start)} tool {json.dumps(end)}', 'tool ::= (\n    ' + '\n  | '.join(chunks) + '\n)']
+    rows.extend(f'{rule} ::= {json.dumps(name + arguments)} args' for rule, name in zip(rules, names))
+    query_start, query_end = json.dumps('{"query":"'), json.dumps('"}')
+    rows.append(f'args ::= {query_start} [a-z]+ {query_end}')
+    grammar, trace = out / 'lazy-mcp-tools-512.gbnf', out / 'lazy-mcp-tools-512.txt'
+    grammar.write_bytes(('\n'.join(rows) + '\n').encode('ascii'))
+    text = f'I can look that up.\n{start}mcp__photoshop__layers_get_properties{arguments}{{"query":"quarterly"}}{end}'
+    trace.write_bytes(text.encode('ascii'))
+    return grammar, trace
 
 
 def replay(command, mode, reps, path, mask=None):
@@ -121,17 +148,20 @@ def report(out, rows, compare):
 def run(args):
     bins = {arm: path.resolve(strict=True) for arm, path in (('before', args.before), ('after', args.bench)) if path}
     vocab = args.vocab.resolve(strict=True)
-    cases = {name: (ROOT / grammar, FIXTURES / text, flags) for name, (grammar, text, flags) in WORKLOADS.items()
-             if not args.only or name in args.only}
     meta = dict(command=sys.argv, host=platform.platform(), cpu_info=platform.processor() or platform.machine(),
-                binaries={arm: describe(path) for arm, path in bins.items()}, vocab=describe(vocab),
-                inputs={name: [describe(grammar), describe(trace)] for name, (grammar, trace, _) in cases.items()})
+                binaries={arm: describe(path) for arm, path in bins.items()}, vocab=describe(vocab))
     out = args.out.absolute()
     if out.exists():
         raise ValueError(f'output directory already exists: {out}')
     raw = out / 'raw'
     out.mkdir(parents=True)
     raw.mkdir()
+    cases: dict[str, tuple[Path, Path, tuple[str, ...]]] = {}
+    for name, (grammar, text, flags) in WORKLOADS.items():
+        if not args.only or name in args.only:
+            paths = (ROOT / grammar, FIXTURES / text) if grammar and text else write_mcp_fixture(out)
+            cases[name] = (*paths, flags)
+    meta['inputs'] = {name: [describe(grammar), describe(trace)] for name, (grammar, trace, _) in cases.items()}
     (out / 'run.json').write_text(json.dumps(meta, indent=2) + '\n', encoding='utf-8')
     commands = {name: {arm: [str(bin_path), str(vocab), str(grammar), str(trace), *flags] for arm, bin_path in bins.items()}
                 for name, (grammar, trace, flags) in cases.items()}
