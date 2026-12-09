@@ -3,6 +3,8 @@
 !snapshots/
 !fusion/
 !llama-context/
+!/fixtures/
+!/fixtures/grammar/
 *.o
 ggml-common.h
 **/*.swp

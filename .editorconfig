@@ -21,6 +21,10 @@ indent_style = tab
 [prompts/*.txt]
 insert_final_newline = unset
 
+# Preserve the original benchmark inputs byte-for-byte.
+[tests/fixtures/grammar/{big-stacks-100.gbnf,big-stacks.txt,postgresql-select.gbnf,postgresql-select.sql}]
+insert_final_newline = unset
+
 [tools/server/deps_*]
 trim_trailing_whitespace = unset
 indent_style = unset
