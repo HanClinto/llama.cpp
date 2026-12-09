@@ -157,7 +157,7 @@ def run(args):
             for block in range(args.blocks):
                 for arm in (arms if block % 2 == 0 else reversed(arms)):
                     path = raw / f'{name}-{mode}-{arm}-{block}.csv'
-                    shape, times = replay(arms[arm], mode, args.reps, path)
+                    shape, times = replay(arms[arm], mode, args.repetitions + 1, path)
                     if shape != shapes[name]:
                         raise ValueError(f'{path}: replay shape changed after parity check')
                     samples[arm].append((times[0][0], *(median(column) for column in zip(*times[1:]))))
@@ -184,11 +184,11 @@ def main():
     parser.add_argument('--only', action='append', choices=WORKLOADS)
     parser.add_argument('--out', type=Path, default=Path('build-grammar-bench-results'), help='New directory for reports and raw data')
     parser.add_argument('--blocks', type=int, default=4, help='Fresh process blocks per mode (default: 4)')
-    parser.add_argument('-r', '--reps', type=int, default=5, help='Replays per process, including the cold replay (default: 5)')
+    parser.add_argument('-r', '--repetitions', type=int, default=5, help='Measured replays per process after the cold replay (default: 5)')
     parser.add_argument('-o', '--output', choices=('md', 'csv', 'json', 'jsonl'), default='md', help='Stdout format (default: md)')
     args = parser.parse_args()
-    if args.blocks < 2 or not 2 <= args.reps <= 2147483647:
-        parser.error('need at least two blocks and 2 to 2147483647 replays per block')
+    if args.blocks < 2 or not 1 <= args.repetitions <= 2147483646:
+        parser.error('need at least two blocks and 1 to 2147483646 measured replays per process')
     try:
         run(args)
     except FileExistsError as exc:

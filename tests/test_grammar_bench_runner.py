@@ -38,10 +38,22 @@ class RunnerTest(unittest.TestCase):
             ])
             self.assertEqual(len(list((out / 'raw').glob('*.csv'))), 10)
             self.assertEqual(len(list((out / 'raw').glob('*.mask'))), 2)
+            for path in (out / 'raw').glob('chess-*-*-?.csv'):
+                with path.open(newline='', encoding='utf-8') as file:
+                    self.assertEqual([r['rep'] for r in csv.DictReader(file)], ['0', '1', '2'])
             self.assertEqual(set(json.loads((out / 'run.json').read_bytes())['binaries']), {'before', 'after'})
             repeat = subprocess.run(cmd, cwd=directory, capture_output=True, text=True)
             self.assertNotEqual(repeat.returncode, 0)
             self.assertIn('already exists', repeat.stderr)
+
+    def test_one_measured_repetition(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / 'results'
+            cmd = [sys.executable, RUNNER, self.bench, '--only', 'chess', '--blocks', '2', '--repetitions', '1', '--out', out]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with (out / 'raw/chess-one-after-0.csv').open(newline='', encoding='utf-8') as file:
+                self.assertEqual([r['rep'] for r in csv.DictReader(file)], ['0', '1'])
 
     def test_rejects_different_consumed_ids_or_masks(self):
         compare = runpy.run_path(str(RUNNER))['compare_masks']
