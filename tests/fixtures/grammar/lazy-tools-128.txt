@@ -1,0 +1,4 @@
+I can look that up.
+<tool_call>
+{"name":"files_search","arguments":{"query":"quarterly"}}
+</tool_call>

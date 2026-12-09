@@ -21,6 +21,13 @@ indent_style = tab
 [prompts/*.txt]
 insert_final_newline = unset
 
+# Preserve the original benchmark inputs byte-for-byte.
+[grammars/{postgresql,sqlite}-select.gbnf]
+insert_final_newline = unset
+
+[tests/fixtures/grammar/{big-stacks-100.gbnf,big-stacks.txt,lazy-tools-128.txt,lazy-mcp-tools-512.txt,postgresql-select.sql,sqlite-select.sql}]
+insert_final_newline = unset
+
 [tools/server/deps_*]
 trim_trailing_whitespace = unset
 indent_style = unset
