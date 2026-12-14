@@ -239,6 +239,10 @@ json common_chat_msg::to_json_oaicompat(bool concat_typed_text) const {
         }
     }
 
+    if (!additional_tools.empty()) {
+        jmsg["type"] = "additional_tools";
+        jmsg["tools"] = common_chat_tools_to_json_oaicompat(additional_tools);
+    }
     return jmsg;
 }
 
@@ -420,6 +424,17 @@ std::vector<common_chat_msg> common_chat_msgs_parse_oaicompat(const json & messa
                 throw std::invalid_argument("Missing 'role' in message: " + message.dump());
             }
             msg.role = message.at("role");
+
+            if (message.contains("type") && message.at("type") == "additional_tools") {
+                if (msg.role != "system" || !message.contains("tools") || !message.at("tools").is_array() ||
+                    message.at("tools").empty() || message.contains("tool_calls") ||
+                    (message.contains("content") && message.at("content") != "")) {
+                    throw std::invalid_argument("Invalid additional_tools message");
+                }
+                msg.additional_tools = common_chat_tools_parse_oaicompat(message.at("tools"));
+                msgs.push_back(std::move(msg));
+                continue;
+            }
 
             auto has_content    = message.contains("content");
             auto has_tool_calls = message.contains("tool_calls");
@@ -1263,8 +1278,10 @@ common_chat_prompt common_chat_template_direct_apply_impl(
         {"eos_token", tmpl.eos_token()},
         {"enable_thinking", inputs.enable_thinking},
     };
-    if (tools_override.has_value() || !inputs.tools.empty()) {
-        inp["tools"] = tools_override.has_value() ? *tools_override : inputs.tools;
+    const auto & render_tools = inputs.template_tools ? *inputs.template_tools :
+                                tools_override ? *tools_override : inputs.tools;
+    if (inputs.template_tools || tools_override || !render_tools.empty()) {
+        inp["tools"] = render_tools;
     }
     if (inputs.extra_context.is_object()) {
         // TODO: do we need to merge, or replacing is fine?
@@ -1639,6 +1656,46 @@ static common_chat_params_init_fn common_chat_template_detect_params_init(const 
     return nullptr;
 }
 
+static bool renders_additional_tools(const common_chat_template & tmpl) {
+    const std::string before_text = "additional_tools_probe_before";
+    const std::string after_text  = "additional_tools_probe_after";
+    const std::string description = "additional_tools_probe_description";
+    const std::string property    = "additional_tools_probe_property";
+    const json before = {{"role", "user"}, {"content", before_text}};
+    const json after  = {{"role", "user"}, {"content", after_text}};
+    const json event = {
+        {"role", "system"}, {"type", "additional_tools"}, {"content", ""},
+        {"tools", common_chat_tools_to_json_oaicompat({{
+            "probe_tool", description, R"({"type":"object","properties":{"additional_tools_probe_property":{"type":"string"}}})",
+        }})},
+    };
+    try {
+        autoparser::generation_params params;
+        params.template_tools = json::array();
+        params.messages = json::array({before, event, after});
+        params.add_generation_prompt = true;
+        const auto middle = common_chat_template_direct_apply(tmpl, params).str();
+        const auto in_range = [&](const std::string & prompt, const std::string & marker, size_t begin, size_t end) {
+            const auto pos = prompt.find(marker);
+            return pos != std::string::npos && pos >= begin && pos < end &&
+                   prompt.find(marker, pos + marker.size()) == std::string::npos;
+        };
+        const auto begin = middle.find(before_text);
+        const auto end   = middle.find(after_text);
+        if (begin == std::string::npos || end == std::string::npos ||
+            !in_range(middle, description, begin + before_text.size(), end) ||
+            !in_range(middle, property, begin + before_text.size(), end)) {
+            return false;
+        }
+        params.messages = json::array({event, before, after});
+        const auto leading = common_chat_template_direct_apply(tmpl, params).str();
+        const auto first = leading.find(before_text);
+        return first != std::string::npos && in_range(leading, description, 0, first) && in_range(leading, property, 0, first);
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
 common_chat_template::common_chat_template(const std::string & src, const std::string & bos_token, const std::string & eos_token) {
     jinja::lexer lexer;
     auto lexer_res = lexer.tokenize(src);
@@ -1649,6 +1706,7 @@ common_chat_template::common_chat_template(const std::string & src, const std::s
     this->eos_tok = eos_token;
 
     this->caps = jinja::caps_get(prog);
+    this->supports_additional_tools = renders_additional_tools(*this);
     // LOG_INF("%s: caps:\n%s\n", __func__, this->caps.to_string().c_str());
 
     this->params_init = common_chat_template_detect_params_init(this->src);
@@ -1683,9 +1741,19 @@ std::optional<common_chat_params> common_chat_try_specialized_template(
 static common_chat_params common_chat_templates_apply_jinja(const struct common_chat_templates *        tmpls,
                                                             const struct common_chat_templates_inputs & inputs) {
     autoparser::generation_params params;
-    params.tools = common_chat_tools_to_json_oaicompat(inputs.tools);
+    params.tools = common_chat_tools_to_json_oaicompat(inputs.grammar_tools ? *inputs.grammar_tools : inputs.tools);
     const auto & tmpl =
         params.tools.is_array() && tmpls->template_tool_use ? *tmpls->template_tool_use : *tmpls->template_default;
+    if (inputs.grammar_tools) {
+        if (!tmpl.supports_additional_tools) {
+            throw std::invalid_argument("The chat template does not support additional_tools");
+        }
+        if (inputs.chat_template_kwargs.count("messages") || inputs.chat_template_kwargs.count("tools")) {
+            throw std::invalid_argument("chat_template_kwargs cannot replace messages or tools with additional_tools");
+        }
+        auto eager_tools = common_chat_tools_to_json_oaicompat(inputs.tools);
+        params.template_tools = eager_tools.empty() ? json::array() : std::move(eager_tools);
+    }
     const auto & src             = tmpl.source();
     const auto & caps            = tmpl.original_caps();
     std::vector<common_chat_msg>        trimmed_messages;
@@ -1737,7 +1805,8 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
         workaround::map_developer_role_to_system(params.messages);
     }
 
-    if (!tmpl.original_caps().supports_system_role) {
+    if (!tmpl.original_caps().supports_system_role &&
+        (params.messages.empty() || params.messages[0].value("type", "") != "additional_tools")) {
         workaround::system_message_not_supported(params.messages);
     }
 
@@ -1954,6 +2023,9 @@ common_chat_params common_chat_templates_apply(const struct common_chat_template
         return common_chat_templates_apply_legacy(tmpls, inputs);
     }
     auto params = common_chat_templates_apply_jinja(tmpls, inputs);
+    if (inputs.grammar_tools && !inputs.tool_choice.is_none() && params.grammar.empty()) {
+        throw std::invalid_argument("The chat template cannot constrain additional_tools calls");
+    }
     if (inputs.continue_final_message != COMMON_CHAT_CONTINUATION_NONE && !inputs.messages.empty()) {
         chat_mark_continuation(params.prompt, params.generation_prompt, inputs.messages.back());
     }

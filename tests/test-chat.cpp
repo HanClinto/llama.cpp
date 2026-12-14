@@ -9878,6 +9878,114 @@ static void test_chat_json_depth() {
     assert_equals(true, rejected([&] { common_chat_templates_apply(tmpls.get(), json_schema); }));
 }
 
+static void test_responses_additional_tools() {
+    const auto stock = read_file("models/templates/LFM3.jinja");
+    const std::string branch = R"({%- elif message.type | default('') == 'additional_tools' -%}
+        {{- '<tools>' ~ (message.tools | tojson) ~ '</tools>' -}}
+        {{- '<|im_end|>\n' -}}
+    )";
+    auto source = stock;
+    const std::string leading_system = R"(messages and messages[0]["role"] == "system")";
+    source.replace(source.find(leading_system), leading_system.size(), leading_system + " and not messages[0].get('type')");
+    source.insert(source.find("{%- elif message.role == \"tool\" -%}"), branch);
+
+    server_chat_params opt;
+    opt.tmpls = common_chat_templates_ptr(common_chat_templates_init(nullptr, source));
+    opt.use_jinja = true;
+    const auto before = json{{"role", "user"}, {"content", "ORDERED_BEFORE"}};
+    const auto after = json{{"role", "user"}, {"content", "ORDERED_AFTER"}};
+    const auto addition = json::parse(R"({
+        "type": "additional_tools", "role": "developer", "tools": [{
+            "type": "function", "name": "read_meter", "description": "ORDERED_SCHEMA",
+            "parameters": {"type": "object", "properties": {"value": {"type": "string"}}}
+        }]
+    })");
+    const auto choice = json{{"type", "function"}, {"name", "read_meter"}};
+    auto prepare = [&](const json & req) {
+        auto body = server_chat_convert_responses_to_chatcmpl(req);
+        std::vector<raw_buffer> files;
+        common_chat_session session;
+        oaicompat_chat_params_parse(nullptr, body, opt, files, session);
+        return session;
+    };
+    auto rejects = [&](const json & req, const std::string & why) {
+        try {
+            prepare(req);
+        } catch (const std::invalid_argument & e) {
+            return std::string(e.what()).find(why) != std::string::npos;
+        }
+        return false;
+    };
+
+    const auto baseline = prepare({{"input", json::array({before, after})}}).prompt().str();
+    const auto request = json{{"input", json::array({before, addition, after})}, {"tool_choice", choice}};
+    const auto session = prepare(request);
+    auto prompt = session.prompt().str();
+    const auto schema = prompt.find("ORDERED_SCHEMA");
+    assert_equals(true, prompt.find("ORDERED_BEFORE") < schema && schema < prompt.find("ORDERED_AFTER"));
+    assert_equals(std::string::npos, prompt.find("ORDERED_SCHEMA", schema + 1));
+    const auto start = prompt.find("<|im_start|>system\n<tools>");
+    const auto end = prompt.find("</tools><|im_end|>\n");
+    assert_equals(baseline, prompt.erase(start, end + std::string("</tools><|im_end|>\n").size() - start));
+    assert_equals(true, session.grammar().find("read_meter") != std::string::npos);
+    auto eager = addition.at("tools").at(0);
+    eager["name"] = "read_clock";
+    eager["description"] = "EAGER_SCHEMA";
+    auto mixed = request;
+    mixed["tools"] = json::array({eager});
+    assert_equals(true, prepare(mixed).grammar().find("read_clock") == std::string::npos);
+    const auto named_mixed = mixed;
+    mixed.erase("tool_choice");
+    const auto automatic = prepare(mixed).grammar();
+    assert_equals(true, automatic.find("read_clock") != std::string::npos && automatic.find("read_meter") != std::string::npos);
+    const auto leading = prepare({{"input", json::array({addition, before, after})}}).prompt().str();
+    assert_equals(true, leading.find("ORDERED_SCHEMA") < leading.find("ORDERED_BEFORE"));
+    mixed["tool_choice"] = "none";
+    const auto none = prepare(mixed);
+    assert_equals(true, none.grammar().empty() && none.prompt().str().find("ORDERED_SCHEMA") != std::string::npos);
+
+    auto call = json{{"type", "function_call"}, {"call_id", "call_meter"}, {"name", "read_meter"}, {"arguments", "{}"}};
+    auto result = json{{"type", "function_call_output"}, {"call_id", "call_meter"}, {"output", "ok"}};
+    assert_equals(true, rejects({{"input", json::array({before, call, result, addition, after})}}, "precedes its definition"));
+    prepare({{"input", json::array({before, addition, call, result, after})}});
+
+    auto wrong_role = addition;
+    wrong_role["role"] = "user";
+    assert_equals(true, rejects({{"input", json::array({before, wrong_role, after})}}, "requires role developer"));
+    assert_equals(true, rejects({{"input", json::array({before, addition, addition, after})}}, "duplicate tool name"));
+    assert_equals(true, rejects({{"input", json::array({before, after})}, {"tool_choice", choice}}, "read_meter"));
+    opt.tmpls = common_chat_templates_ptr(common_chat_templates_init(nullptr, "{# supports_additional_tools #}" + stock));
+    assert_equals(true, rejects(request, "template does not support additional_tools"));
+
+    // The published Kimi template has a specialized parser and renders structured system tools without the type tag.
+    opt.tmpls = common_chat_templates_ptr(common_chat_templates_init(nullptr, read_file("models/templates/Kimi-K3.jinja")));
+    const auto kimi = prepare(named_mixed);
+    const auto kimi_prompt = kimi.prompt().str();
+    assert_equals(true, kimi_prompt.find("EAGER_SCHEMA") < kimi_prompt.find("ORDERED_BEFORE") &&
+                        kimi_prompt.find("ORDERED_BEFORE") < kimi_prompt.find("ORDERED_SCHEMA"));
+    assert_equals(true, kimi.grammar().find("read_meter") != std::string::npos);
+    assert_equals(std::string::npos, kimi.grammar().find("read_clock"));
+    auto parse_call = [&](const std::string & name) {
+        auto session = prepare(named_mixed);
+        const std::string generated = "<|open|>response<|sep|><|close|>response<|sep|><|open|>tools<|sep|>"
+            "<|open|>call tool=\"" + name + "\" index=\"1\"<|sep|>"
+            "<|open|>argument key=\"value\" type=\"string\"<|sep|>ok<|close|>argument<|sep|>"
+            "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>";
+        return session.finish(common_chat_input(generated)).tool_calls;
+    };
+    const auto parsed = parse_call("read_meter");
+    assert_equals(size_t(1), parsed.size());
+    assert_equals(std::string("read_meter"), parsed.at(0).name);
+    assert_equals(json{{"value", "ok"}}.dump(), parsed.at(0).arguments);
+    bool rejected_call = false;
+    try {
+        parse_call("read_clock");
+    } catch (const std::runtime_error & e) {
+        rejected_call = std::string(e.what()).find("does not match the expected peg-native format") != std::string::npos;
+    }
+    assert_equals(true, rejected_call);
+}
+
 static void test_reasoning_budget_tokens_per_request() {
     LOG_DBG("%s\n", __func__);
     // Use Qwen3 template which has <think>...</think> reasoning markers.
@@ -10149,6 +10257,7 @@ int main(int argc, char ** argv) {
         test_msg_token_delimiters_split();
         test_tools_oaicompat_json_conversion();
         test_convert_responses_to_chatcmpl();
+        test_responses_additional_tools();
         test_convert_transcriptions_to_chatcmpl();
         test_developer_role_to_system_workaround();
         test_translate_gemma();

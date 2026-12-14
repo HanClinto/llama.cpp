@@ -58,6 +58,7 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         });
     } else if (input_value.is_array()) {
         // #responses_create-input-input_item_list
+        bool has_additions = false;
 
         static auto exists_and_is_array = [](const json & j, const char * key) -> bool {
             return j.contains(key) && j.at(key).is_array();
@@ -67,6 +68,28 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         };
 
         for (json item : input_value) {
+            if (item.contains("type") && item.at("type") == "additional_tools") {
+                if (json_value(item, "role", std::string()) != "developer") {
+                    throw std::invalid_argument("additional_tools requires role developer");
+                }
+                if (!exists_and_is_array(item, "tools") || item.at("tools").empty()) {
+                    throw std::invalid_argument("additional_tools requires a nonempty tools array");
+                }
+                const auto & definitions = item.at("tools");
+                for (const auto & definition : definitions) {
+                    if (!definition.is_object() || !definition.contains("type") || definition.at("type") != "function") {
+                        throw std::invalid_argument("additional_tools supports only function tools");
+                    }
+                }
+                chatcmpl_messages.push_back({
+                    {"type", "additional_tools"},
+                    {"role", "system"},
+                    {"content", ""},
+                    {"tools", server_chat_convert_responses_tools(definitions)},
+                });
+                has_additions = true;
+                continue;
+            }
             bool merge_prev = !chatcmpl_messages.empty() && chatcmpl_messages.back().value("role", "") == "assistant";
 
             if (exists_and_is_string(item, "content")) {
@@ -283,6 +306,12 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                 throw std::invalid_argument("Cannot determine type of 'item'");
             }
         }
+        if (has_additions && response_body.contains("extra_params")) {
+            const auto & extra = response_body.at("extra_params");
+            if (extra.contains("messages") || extra.contains("tools")) {
+                throw std::invalid_argument("extra_params cannot replace messages or tools with additional_tools");
+            }
+        }
     } else {
         throw std::invalid_argument("'input' must be a string or array of objects");
     }
@@ -346,6 +375,14 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
             for (const auto & [key, value] : response_body.at("extra_params").items()) {
                 chatcmpl_body[key] = value;
             }
+        }
+    }
+
+    if (chatcmpl_body.contains("tool_choice")) {
+        auto & choice = chatcmpl_body.at("tool_choice");
+        if (choice.is_object() && choice.value("type", json()) == "function" && choice.contains("name")) {
+            auto name = choice.at("name");
+            choice = {{"type", "function"}, {"function", json{{"name", name}}}};
         }
     }
 

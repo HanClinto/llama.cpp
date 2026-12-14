@@ -27,6 +27,7 @@
 #include <chrono>
 #include <iostream>
 #include <thread>
+#include <unordered_set>
 
 #ifdef _WIN32
 // windows.h defines min and max as macros, which breaks std::min and std::max
@@ -1526,7 +1527,17 @@ json oaicompat_chat_params_parse(
     json llama_params;
 
     auto tools = json_value(body, "tools", json());
-    auto has_tools = tools.is_array() && !tools.empty();
+    if (!body.contains("messages")) {
+        throw std::invalid_argument("'messages' is required");
+    }
+    json & messages = body.at("messages");
+    if (!messages.is_array()) {
+        throw std::invalid_argument("Expected 'messages' to be an array");
+    }
+    const bool has_additions = std::any_of(messages.begin(), messages.end(), [](const json & msg) {
+        return msg.is_object() && msg.contains("type") && msg.at("type") == "additional_tools";
+    });
+    const bool has_tools = has_additions || (tools.is_array() && !tools.empty());
     auto stream = json_value(body, "stream", false);
     auto tool_choice = json_value(body, "tool_choice", json("auto"));
 
@@ -1583,14 +1594,6 @@ json oaicompat_chat_params_parse(
         json_schema["type"] = "object";
     }
 
-    // get input files
-    if (!body.contains("messages")) {
-        throw std::invalid_argument("'messages' is required");
-    }
-    json & messages = body.at("messages");
-    if (!messages.is_array()) {
-        throw std::invalid_argument("Expected 'messages' to be an array");
-    }
     // new marker for each request, so the user cannot type it in the message text
     const std::string media_marker = get_media_marker(false);
     for (auto & msg : messages) {
@@ -1623,7 +1626,38 @@ json oaicompat_chat_params_parse(
     common_chat_templates_inputs inputs;
     inputs.messages               = common_chat_msgs_parse_oaicompat(messages);
     inputs.tools                  = common_chat_tools_parse_oaicompat(tools);
-    inputs.tool_choice            = common_chat_tool_choice_parse_oaicompat(tool_choice, inputs.tools);
+    if (has_additions) {
+        auto & available = inputs.grammar_tools.emplace();
+        std::unordered_set<std::string> names;
+        std::unordered_set<std::string> early_calls;
+        const auto add_tool = [&](const common_chat_tool & tool) {
+            if (tool.defer_loading) {
+                throw std::invalid_argument("additional_tools cannot be combined with defer_loading");
+            }
+            if (tool.name.empty() || !names.insert(tool.name).second) {
+                throw std::invalid_argument("Empty or duplicate tool name: " + tool.name);
+            }
+            if (early_calls.count(tool.name)) {
+                throw std::invalid_argument("Tool call precedes its definition: " + tool.name);
+            }
+            available.push_back(tool);
+        };
+        for (const auto & tool : inputs.tools) {
+            add_tool(tool);
+        }
+        for (const auto & msg : inputs.messages) {
+            for (const auto & tool : msg.additional_tools) {
+                add_tool(tool);
+            }
+            for (const auto & call : msg.tool_calls) {
+                if (!names.count(call.name)) {
+                    early_calls.insert(call.name);
+                }
+            }
+        }
+    }
+    inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(tool_choice,
+            inputs.grammar_tools ? *inputs.grammar_tools : inputs.tools);
     inputs.json_schema            = json_schema.is_null() ? "" : json_schema.dump();
     inputs.grammar                = grammar;
     inputs.use_jinja              = opt.use_jinja;
@@ -1654,7 +1688,7 @@ json oaicompat_chat_params_parse(
         inputs.reasoning_format = common_reasoning_format_from_name(body.at("reasoning_format").get<std::string>());
     }
     inputs.enable_thinking = opt.enable_thinking;
-    if (!inputs.tools.empty() && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
+    if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
         if (body.contains("grammar")) {
             throw std::invalid_argument("Cannot use custom grammar constraints with tools.");
         }
