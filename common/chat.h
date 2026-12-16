@@ -87,6 +87,15 @@ struct common_chat_template {
     }
 };
 
+struct common_chat_tool {
+    std::string name;
+    std::string description;
+    std::string parameters;
+
+    // withheld from the system prompt, a tool_reference reveals it later in the conversation
+    bool defer_loading = false;
+};
+
 struct common_chat_msg {
     std::string                               role;
     std::string                               content;
@@ -221,15 +230,6 @@ struct common_chat_msg_delimiters {
 
     // split tokens into message spans. skips maps a start index to a length of a region to jump over without matching
     common_chat_msg_spans split(const llama_tokens & tokens, const std::map<size_t, size_t> & skips = {}) const;
-};
-
-struct common_chat_tool {
-    std::string name;
-    std::string description;
-    std::string parameters;
-
-    // withheld from the system prompt, a tool_reference reveals it later in the conversation
-    bool defer_loading = false;
 };
 
 enum common_chat_tool_choice_mode {
