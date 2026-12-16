@@ -349,6 +349,14 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         }
     }
 
+    if (chatcmpl_body.contains("tool_choice")) {
+        auto & choice = chatcmpl_body.at("tool_choice");
+        if (choice.is_object() && choice.value("type", json()) == "function" && choice.contains("name")) {
+            auto name = choice.at("name");
+            choice = {{"type", "function"}, {"function", json{{"name", name}}}};
+        }
+    }
+
     return chatcmpl_body;
 }
 

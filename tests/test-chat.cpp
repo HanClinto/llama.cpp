@@ -1979,6 +1979,12 @@ static void test_tools_oaicompat_json_conversion() {
 static void test_convert_responses_to_chatcmpl() {
     LOG_DBG("%s\n", __func__);
 
+    {
+        const auto request = json::parse(R"({"input":"Check the meter","tool_choice":{"type":"function","name":"read_meter"}})");
+        const auto converted = server_chat_convert_responses_to_chatcmpl(request);
+        assert_equals(std::string("read_meter"), converted.at("tool_choice").at("function").at("name").get<std::string>());
+    }
+
     // Test basic conversion with input messages (user/assistant alternating)
     {
         json input = json::parse(R"({
