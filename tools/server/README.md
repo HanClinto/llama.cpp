@@ -1800,6 +1800,8 @@ curl http://localhost:9931/v1/responses \
 
 This endpoint works by converting Responses request into Chat Completions request.
 
+An input item with `"type": "additional_tools"` and `"role": "developer"` introduces function tools at that point in the history. This requires a Jinja template with an explicit branch for `message.type == 'additional_tools'` (optionally guarded with `default('')`). The template receives a system message with that type and a `message.tools` array. Unrecognized templates are rejected rather than moving the definitions to the start. Only flat function definitions are supported, with distinct names and without `defer_loading` in the same request.
+
 
 ### POST `/v1/embeddings`: OpenAI-compatible embeddings API
 
