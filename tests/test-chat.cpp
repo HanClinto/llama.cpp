@@ -5953,6 +5953,22 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     {
         auto tst = peg_tester("models/templates/Kimi-K3.jinja", detailed_debug);
 
+        // Named choice constrains ordinary eager tools too, independently of Responses additions.
+        {
+            auto templates = read_templates("models/templates/Kimi-K3.jinja");
+            common_chat_templates_inputs inputs;
+            common_chat_msg user;
+            user.role = "user";
+            user.content = "Check the meter";
+            inputs.messages.push_back(std::move(user));
+            inputs.tools = {special_function_tool, special_function_tool_with_optional_param};
+            inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_REQUIRED;
+            inputs.tool_choice.allowed = {special_function_tool.name};
+            const auto grammar = common_chat_templates_apply(templates.get(), inputs).grammar;
+            assert_equals(true, grammar.find("\"special_function\"") != std::string::npos);
+            assert_equals(std::string::npos, grammar.find(special_function_tool_with_optional_param.name));
+        }
+
         // Content only. The response section is explicit even with no reasoning.
         tst.test("<|open|>response<|sep|>Hello, world!\nWhat's up?<|close|>response<|sep|>"
                  "<|close|>message<|sep|>")
