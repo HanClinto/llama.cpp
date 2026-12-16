@@ -13,6 +13,7 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -63,6 +64,8 @@ struct common_chat_template {
     std::string eos_tok;
     std::string src;
     chat_template_caps caps;
+    bool supports_additional_tools = false;
+    bool supports_additional_tools_with_eager_tools = false;
     // Dedicated handler picked once from the source, null when the differential autoparser is used
     common_chat_params_init_fn params_init = nullptr;
 
@@ -94,6 +97,11 @@ struct common_chat_tool {
 
     // withheld from the system prompt, a tool_reference reveals it later in the conversation
     bool defer_loading = false;
+
+    bool operator==(const common_chat_tool & other) const {
+        return name == other.name && description == other.description && parameters == other.parameters &&
+               defer_loading == other.defer_loading;
+    }
 };
 
 struct common_chat_msg {
@@ -106,6 +114,7 @@ struct common_chat_msg {
     std::string                               tool_call_id;
     // non-OpenAI message keys as a JSON object string, only for templates that read them (DeepSeek V4.1)
     std::string                               extra_json;
+    std::vector<common_chat_tool>              additional_tools = {};
 
     common_json to_json_oaicompat(bool concat_typed_text = false) const;
 
@@ -113,7 +122,7 @@ struct common_chat_msg {
 
     bool empty() const {
         return content.empty() && content_parts.empty() && tool_calls.empty() && reasoning_content.empty() &&
-               tool_name.empty() && tool_call_id.empty();
+               tool_name.empty() && tool_call_id.empty() && additional_tools.empty();
     }
 
     bool contains_media() const {
@@ -142,7 +151,7 @@ struct common_chat_msg {
     bool operator==(const common_chat_msg & other) const {
         return role == other.role && content == other.content && content_parts == other.content_parts &&
                tool_calls == other.tool_calls && reasoning_content == other.reasoning_content &&
-               tool_name == other.tool_name && tool_call_id == other.tool_call_id;
+               tool_name == other.tool_name && tool_call_id == other.tool_call_id && additional_tools == other.additional_tools;
     }
 
     bool operator!=(const common_chat_msg & other) const { return !(*this == other); }
@@ -290,7 +299,9 @@ struct common_chat_templates_inputs {
     common_chat_continuation              continue_final_message = COMMON_CHAT_CONTINUATION_NONE;
     bool                                  use_jinja              = true;
     // Parameters below only supported when use_jinja is true
-    std::vector<common_chat_tool>         tools;
+    std::vector<common_chat_tool>          tools; // top-level template tools
+    // Eager tools plus functions introduced by ordered additional_tools items.
+    std::optional<std::vector<common_chat_tool>> active_tools;
     common_chat_tool_choice               tool_choice         = COMMON_CHAT_TOOL_CHOICE_AUTO;
     bool                                  parallel_tool_calls = false;
     common_reasoning_format               reasoning_format    = COMMON_REASONING_FORMAT_NONE; // TODO: refactor this to "bool enable_thinking"

@@ -6163,7 +6163,8 @@ void server_routes::init_routes() {
     this->post_responses_oai = [this](const server_http_req & req) {
         auto res = create_response();
         std::vector<raw_buffer> files;
-        json body = server_chat_convert_responses_to_chatcmpl(json::parse(req.body));
+        bool has_additional_tools = false;
+        json body = server_chat_convert_responses_to_chatcmpl(json::parse(req.body), &has_additional_tools);
         SRV_DBG("%s\n", "Request converted: OpenAI Responses -> OpenAI Chat Completions");
         SRV_DBG("converted request: %s\n", body.dump().c_str());
         common_chat_session session;
@@ -6172,7 +6173,9 @@ void server_routes::init_routes() {
             body,
             meta->chat_params,
             files,
-            session);
+            session,
+            false,
+            has_additional_tools);
         return handle_completions_impl(
             req,
             SERVER_TASK_TYPE_COMPLETION,
@@ -7343,6 +7346,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_count_tokens(const s
     std::vector<raw_buffer> files;
     json body = json::parse(req.body);
     bool is_oai = false;
+    bool has_additional_tools = false;
 
     switch (res_type) {
         case TASK_RESPONSE_TYPE_OAI_CHAT:
@@ -7352,7 +7356,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_count_tokens(const s
         case TASK_RESPONSE_TYPE_OAI_RESP:
             {
                 is_oai = true;
-                body = server_chat_convert_responses_to_chatcmpl(body);
+                body = server_chat_convert_responses_to_chatcmpl(body, &has_additional_tools);
             } break;
         case TASK_RESPONSE_TYPE_ANTHROPIC:
             {
@@ -7369,7 +7373,9 @@ std::unique_ptr<server_res_generator> server_routes::handle_count_tokens(const s
             body,
             meta->chat_params,
             files,
-            session);
+            session,
+            false,
+            has_additional_tools);
 
     size_t n_tokens = tokenize_chat_prompt(ctx_server.vocab, ctx_server.mctx, session, files, params.chat_input_special, ctx_server.init_opt, /* is_placeholder */ true).size();
 

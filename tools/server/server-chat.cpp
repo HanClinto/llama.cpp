@@ -29,7 +29,7 @@ json server_chat_convert_responses_tools(const json & tools) {
     return chatcmpl_tools;
 }
 
-json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
+json server_chat_convert_responses_to_chatcmpl(const json & response_body, bool * has_additional_tools_out) {
     if (!response_body.contains("input")) {
         throw std::invalid_argument("'input' is required");
     }
@@ -37,10 +37,11 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         throw std::invalid_argument("llama.cpp does not support 'previous_response_id'.");
     }
 
-    const json input_value = response_body.at("input");
+    const json & input_value = response_body.at("input");
     json chatcmpl_body = response_body;
     chatcmpl_body.erase("input");
     std::vector<json> chatcmpl_messages;
+    bool has_additional_tools = false;
 
     if (response_body.contains("instructions")) {
         chatcmpl_messages.push_back({
@@ -67,6 +68,37 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         };
 
         for (json item : input_value) {
+            if (item.contains("type") && item.at("type") == "additional_tools") {
+                if (json_value(item, "role", std::string()) != "developer") {
+                    throw std::invalid_argument("additional_tools requires role developer");
+                }
+                if (!exists_and_is_array(item, "tools") || item.at("tools").empty()) {
+                    throw std::invalid_argument("additional_tools requires a nonempty tools array");
+                }
+                const auto & definitions = item.at("tools");
+                for (const auto & definition : definitions) {
+                    if (!definition.is_object() || !definition.contains("type") || definition.at("type") != "function") {
+                        throw std::invalid_argument("additional_tools supports only function tools");
+                    }
+                    if (!exists_and_is_string(definition, "name") || definition.at("name") == "") {
+                        throw std::invalid_argument("Each additional_tools function needs a nonempty string name");
+                    }
+                    if (definition.contains("description") && !definition.at("description").is_string()) {
+                        throw std::invalid_argument("additional_tools function description must be a string");
+                    }
+                    if (definition.contains("defer_loading") && definition.at("defer_loading") != false) {
+                        throw std::invalid_argument("additional_tools cannot be combined with defer_loading");
+                    }
+                }
+                chatcmpl_messages.push_back({
+                    {"type", "additional_tools"},
+                    {"role", "system"},
+                    {"content", ""},
+                    {"tools", server_chat_convert_responses_tools(definitions)},
+                });
+                has_additional_tools = true;
+                continue;
+            }
             bool merge_prev = !chatcmpl_messages.empty() && chatcmpl_messages.back().value("role", "") == "assistant";
 
             if (exists_and_is_string(item, "content")) {
@@ -344,6 +376,10 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         chatcmpl_body.erase("extra_params");
         if (response_body.at("extra_params").is_object()) {
             for (const auto & [key, value] : response_body.at("extra_params").items()) {
+                // These keys would replace the converted history or its eager tool catalog.
+                if (has_additional_tools && (key == "messages" || key == "tools")) {
+                    throw std::invalid_argument("Remove '" + key + "' from extra_params when using additional_tools");
+                }
                 chatcmpl_body[key] = value;
             }
         }
@@ -357,6 +393,9 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         }
     }
 
+    if (has_additional_tools_out) {
+        *has_additional_tools_out = has_additional_tools;
+    }
     return chatcmpl_body;
 }
 
