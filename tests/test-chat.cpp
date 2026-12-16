@@ -1979,6 +1979,19 @@ static void test_tools_oaicompat_json_conversion() {
 static void test_convert_responses_to_chatcmpl() {
     LOG_DBG("%s\n", __func__);
 
+    {
+        // Responses selects a function by a flat name; the shared chat parser expects a nested name.
+        const auto request = json::parse(R"({
+            "input": "Call get_status",
+            "tools": [{"type":"function","name":"get_status"}, {"type":"function","name":"get_time"}],
+            "tool_choice": {"type":"function","name":"get_status"}
+        })");
+        const auto converted = server_chat_convert_responses_to_chatcmpl(request);
+        const auto tools = common_chat_tools_parse_oaicompat(converted.at("tools"));
+        const auto choice = common_chat_tool_choice_parse_oaicompat(converted.at("tool_choice"), tools);
+        assert_equals(true, choice.is_required() && choice.allows("get_status") && !choice.allows("get_time"));
+    }
+
     // Test basic conversion with input messages (user/assistant alternating)
     {
         json input = json::parse(R"({
