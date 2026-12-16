@@ -1178,6 +1178,17 @@ struct peg_test_case {
 // Global template filter for --template flag
 static std::string g_template_filter;
 
+static bool matches_template_filter(const std::string & template_path) {
+    if (g_template_filter.empty()) {
+        return true;
+    }
+    std::string template_path_lower = template_path;
+    std::string filter_lower = g_template_filter;
+    std::transform(template_path_lower.begin(), template_path_lower.end(), template_path_lower.begin(), ::tolower);
+    std::transform(filter_lower.begin(), filter_lower.end(), filter_lower.begin(), ::tolower);
+    return template_path_lower.find(filter_lower) != std::string::npos;
+}
+
 // When true, run reconstruction test on every non-partial test and report results
 static bool g_force_reconstruction_test = false;
 
@@ -1731,18 +1742,8 @@ class peg_test_builder {
 
     // Execute the test
     void run() {
-        // Check template filter
-        if (!g_template_filter.empty()) {
-            // Case-insensitive substring match
-            std::string template_path_lower = tester_.template_path();
-            std::string filter_lower        = g_template_filter;
-            std::transform(template_path_lower.begin(), template_path_lower.end(), template_path_lower.begin(),
-                           ::tolower);
-            std::transform(filter_lower.begin(), filter_lower.end(), filter_lower.begin(), ::tolower);
-            if (template_path_lower.find(filter_lower) == std::string::npos) {
-                // Skip this test
-                return;
-            }
+        if (!matches_template_filter(tester_.template_path())) {
+            return;
         }
         LOG_INF("\n\x1b[38;5;126m[%s%s]\x1b[0m\n%s\n\n", tester_.template_path().c_str(),
                 tester_.specials_.ids.empty() ? "" : ", tokenized", tc_.input.c_str());
@@ -5908,6 +5909,30 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     // generation prompt that leaves the think section already open.
     {
         auto tst = peg_tester("models/templates/Kimi-K3.jinja", detailed_debug);
+
+        // Named choice must exclude the other declared tool from the grammar.
+        if (matches_template_filter(tst.template_path())) {
+            auto tmpls = read_templates(tst.template_path());
+            common_chat_templates_inputs inputs;
+            inputs.messages = { message_user };
+            inputs.tools = { special_function_tool, special_function_tool_with_optional_param };
+            inputs.tool_choice = COMMON_CHAT_TOOL_CHOICE_REQUIRED;
+            inputs.tool_choice.allowed = { special_function_tool_with_optional_param.name };
+            const common_chat_session session(tmpls.get(), nullptr, inputs, {});
+            const auto call = [](const std::string & name) {
+                return "<|open|>response<|sep|><|close|>response<|sep|><|open|>tools<|sep|>"
+                       "<|open|>call tool=\"" + name + "\" index=\"1\"<|sep|>"
+                       "<|open|>argument key=\"arg1\" type=\"number\"<|sep|>1<|close|>argument<|sep|>"
+                       "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>";
+            };
+            const auto grammar_accepts = [&](const std::string & name) {
+                auto grammar = build_grammar(session.grammar());
+                assert_equals(true, bool(grammar));
+                return match_string(session.generation_prompt() + call(name), grammar.get());
+            };
+            assert_equals(true, grammar_accepts(special_function_tool_with_optional_param.name));
+            assert_equals(false, grammar_accepts(special_function_tool.name));
+        }
 
         // Content only. The response section is explicit even with no reasoning.
         tst.test("<|open|>response<|sep|>Hello, world!\nWhat's up?<|close|>response<|sep|>"
